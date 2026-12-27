@@ -345,12 +345,14 @@ pub fn drag(from: (i32, i32), to: (i32, i32), button: &str) -> Result<(), String
     held.release_all()
 }
 
-/// Scroll wheel at an absolute screen pixel. Deltas are in wheel notches.
+/// Scroll wheel at an absolute screen pixel. Deltas are in wheel notches; positive is
+/// down and right.
 pub fn scroll(x: i32, y: i32, scroll_x: i32, scroll_y: i32) -> Result<(), String> {
     interrupt::mark_input();
     jump(x, y)?;
     for (notches, wheel) in [
-        (scroll_y, MOUSEEVENTF_WHEEL),
+        // The wheel itself counts up as positive.
+        (scroll_y.saturating_neg(), MOUSEEVENTF_WHEEL),
         (scroll_x, MOUSEEVENTF_HWHEEL),
     ] {
         if notches != 0 {

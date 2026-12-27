@@ -173,9 +173,47 @@ const HARMLESS: &[&str] = &[
     "set_window_topmost",
 ];
 
+/// Enough for the whole look, act and wait loop.
+const CORE: &[&str] = &[
+    "list_windows",
+    "observe",
+    "act",
+    "wait_for",
+    "find_elements",
+    "find_text",
+    "take_screenshot",
+    "click",
+    "drag",
+    "scroll",
+    "type_text",
+    "press_key",
+    "launch_app",
+];
+
+/// Parse `OPENCONTROL_TOOLS`: names separated by commas, spaces or semicolons, where `core`
+/// stands for the short set. `None` keeps every tool.
+fn chosen_tools(setting: &str) -> Option<Vec<String>> {
+    let names: Vec<String> = setting
+        .split([',', ';', ' '])
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .flat_map(|s| match s.as_str() {
+            "core" => CORE.iter().map(|t| t.to_string()).collect(),
+            _ => vec![s],
+        })
+        .collect();
+    (!names.is_empty() && !names.iter().any(|n| n == "all")).then_some(names)
+}
+
 /// The tool list as clients see it: compact schemas plus behaviour hints.
-fn tool_list(router: &ToolRouter<Cu>) -> Vec<Tool> {
+fn tool_list(router: &ToolRouter<Cu>, only: Option<&[String]>) -> Vec<Tool> {
     let mut tools = router.list_all();
+    if let Some(only) = only {
+        for unknown in only.iter().filter(|n| !tools.iter().any(|t| t.name == **n)) {
+            eprintln!("opencontrol: OPENCONTROL_TOOLS names an unknown tool: {unknown}");
+        }
+        tools.retain(|t| only.iter().any(|n| t.name == *n));
+    }
     for t in &mut tools {
         let mut schema = Value::Object((*t.input_schema).clone());
         slim_schema(&mut schema);
@@ -1083,9 +1121,12 @@ impl Cu {
         let blocklist = Arc::new(blocklist::Blocklist::load());
         blocklist::install(blocklist.clone());
         let tool_router = Self::tool_router();
+        let only = std::env::var("OPENCONTROL_TOOLS")
+            .ok()
+            .and_then(|v| chosen_tools(&v));
         Self {
             worker: Worker::new(),
-            tools: Arc::new(tool_list(&tool_router)),
+            tools: Arc::new(tool_list(&tool_router, only.as_deref())),
             tool_router: Arc::new(tool_router),
             blocklist,
         }
@@ -2294,6 +2335,9 @@ impl ServerHandler for Cu {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
+        if self.get_tool(&request.name).is_none() {
+            return Err(McpError::invalid_params("tool not found", None));
+        }
         let cancelled = context.ct.clone();
         // Dropping the call makes the automation thread give up on it.
         tokio::select! {
@@ -2333,6 +2377,16 @@ mod tests {
 
     fn parse<T: for<'de> Deserialize<'de>>(v: Value) -> T {
         serde_json::from_value(v).expect("deserialize")
+    }
+
+    #[test]
+    fn tool_choice_expands_core_and_keeps_all_by_default() {
+        assert_eq!(chosen_tools(" "), None);
+        assert_eq!(chosen_tools("core, all"), None);
+        assert_eq!(chosen_tools("OCR;click").unwrap(), ["ocr", "click"]);
+        let core = chosen_tools("core,zoom").unwrap();
+        let listed = tool_list(&Cu::tool_router(), Some(&core));
+        assert_eq!(listed.len(), CORE.len() + 1);
     }
 
     #[test]

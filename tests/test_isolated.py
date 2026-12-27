@@ -101,6 +101,15 @@ class Protocol(unittest.TestCase):
         self.assertLess(len(self.client().init["instructions"]), 2048)
 
 
+    def test_short_tool_list_hides_and_refuses_the_rest(self):
+        c = self.client(env={"OPENCONTROL_TOOLS": "core"})
+        names = {t["name"] for t in c.request("tools/list")["tools"]}
+        self.assertIn("act", names)
+        self.assertNotIn("run_powershell", names)
+        with self.assertRaisesRegex(ToolError, "not found"):
+            c.call("run_powershell", script="1")
+
+
 class Forms(Base):
     def test_indexes_stay_with_their_control(self):
         first = self.tree()
