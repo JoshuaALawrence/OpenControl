@@ -1,14 +1,16 @@
-# Test window: a settings-style form plus a long list. Shown without activation.
-param([int]$X = 40, [int]$Y = 40, [string]$Title = "OC Fixture Forms", [int]$Items = 600)
+# Test window: a settings-style form plus a long list. Shown without activation unless -Interactive.
+param([int]$X = 40, [int]$Y = 40, [string]$Title = "OC Fixture Forms", [int]$Items = 600, [switch]$Interactive)
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -ReferencedAssemblies System.Windows.Forms @"
 public class QuietForm : System.Windows.Forms.Form {
-  protected override bool ShowWithoutActivation { get { return true; } }
+  public static bool Interactive;
+  protected override bool ShowWithoutActivation { get { return !Interactive; } }
   protected override System.Windows.Forms.CreateParams CreateParams {
-    get { var p = base.CreateParams; p.ExStyle |= 0x08000000; return p; } }
+    get { var p = base.CreateParams; if (!Interactive) p.ExStyle |= 0x08000000; return p; } }
 }
 "@
 [Windows.Forms.Application]::EnableVisualStyles()
+[QuietForm]::Interactive = [bool]$Interactive
 $f = New-Object QuietForm
 $f.Text = $Title; $f.StartPosition = 'Manual'; $f.ShowInTaskbar = $false
 $f.Location = New-Object Drawing.Point $X, $Y; $f.ClientSize = New-Object Drawing.Size 1100, 720
