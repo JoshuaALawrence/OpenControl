@@ -9,7 +9,7 @@
 A single ~4.9 MB Rust binary that speaks the [Model Context Protocol](https://modelcontextprotocol.io).
 No Python. No browser driver. No cloud. Just **56 native tools** for seeing and controlling the desktop.
 
-[![Rust](https://img.shields.io/badge/Rust-2024-CE412B?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org)
+[![Rust](https://img.shields.io/badge/Rust-1.95%2B-CE412B?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org)
 [![Windows](https://img.shields.io/badge/Windows-10%2F11-0078D6?style=flat-square&logo=windows&logoColor=white)](#requirements)
 [![MCP](https://img.shields.io/badge/MCP-2026--07--28-1675d6?style=flat-square)](https://modelcontextprotocol.io)
 [![Tools](https://img.shields.io/badge/tools-56-4CAF50?style=flat-square)](#tool-catalog)
@@ -379,7 +379,7 @@ The async MCP surface sits on Tokio in front of it.
 | [src/system/](src/system) | System info, clipboard, processes, files, PowerShell/commands, installed-app discovery. |
 | [src/interrupt.rs](src/interrupt.rs) | Global Escape-key watcher that aborts in-flight actions. |
 
-**Tech stack:** Rust 2024 · [rmcp](https://crates.io/crates/rmcp) 3.17 (the official Rust MCP SDK) ·
+**Tech stack:** Rust 1.95+ · [rmcp](https://crates.io/crates/rmcp) 3.17 (the official Rust MCP SDK) ·
 [tokio](https://tokio.rs) · [windows](https://crates.io/crates/windows) (Win32 + WinRT) ·
 [image](https://crates.io/crates/image) · [schemars](https://crates.io/crates/schemars).
 
