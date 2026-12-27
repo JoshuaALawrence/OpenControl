@@ -313,8 +313,6 @@ fn label(ct: i32, name: &str) -> String {
 
 /// Look an index up and make sure it still is the control the agent saw.
 pub fn resolve(index: usize) -> Result<Live, String> {
-    let auto = automation()?;
-    let one = tree::request(&auto, Fetch::Element)?;
     let (elem, ct, name, aid, hwnd, rect, visible) = REGISTRY.with(|r| {
         let r = r.borrow();
         let e = r.entries.get(&index).ok_or_else(|| {
@@ -330,6 +328,8 @@ pub fn resolve(index: usize) -> Result<Live, String> {
             e.visible,
         ))
     })?;
+    let auto = automation()?;
+    let one = tree::request(&auto, Fetch::Element)?;
     let window = winutil::hwnd_from_id(hwnd);
     if hwnd != 0 {
         if !winutil::is_window(window) {
