@@ -1,0 +1,11 @@
+<!doctype html><meta charset="utf-8"><title>OC Fixture Page</title>
+<style>body{font:15px sans-serif;margin:16px}td{padding:3px 8px;border:1px solid #ccc}nav a{margin-right:10px}</style>
+<nav id="nav"></nav><h1>Orders</h1>
+<label>Search <input id="q" value="blue"></label> <button id="go">Apply filter</button> <span id="out" role="status">Idle</span>
+<table id="t"></table>
+<script>
+nav.innerHTML=[..."ABCDEFGHIJKL"].map(c=>`<a href="#${c}">Section ${c}</a>`).join("");
+t.innerHTML=Array.from({length:250},(_,i)=>`<tr><td><input type=checkbox aria-label="Pick ${i}" ${i%4?"":"checked"}></td>
+<td><a href="#o${i}">Order ${1000+i}</a></td><td>Customer ${i}</td><td>${(i*37%900)+.5}</td><td><button>Ship ${i}</button></td></tr>`).join("");
+go.onclick=()=>{out.textContent="Working";setTimeout(()=>out.textContent="Filtered by "+q.value,600)};
+</script>
