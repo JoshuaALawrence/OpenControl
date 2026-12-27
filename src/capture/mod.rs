@@ -162,7 +162,8 @@ impl Drop for Canvas {
 
 /// PrintWindow waits for the target to paint and never returns when it is hung.
 fn check_responsive(hwnd: HWND) -> Result<(), String> {
-    const LIMIT_MS: u32 = 2000;
+    // The point at which Windows itself calls a window hung.
+    const LIMIT_MS: u32 = 5000;
     let hung = unsafe {
         let answered = SendMessageTimeoutW(
             hwnd,
