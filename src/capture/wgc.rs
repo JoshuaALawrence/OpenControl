@@ -118,9 +118,19 @@ struct Stream {
 
 impl Drop for Stream {
     fn drop(&mut self) {
-        // A session that is merely dropped can keep running.
-        let _ = self.session.Close();
-        let _ = self.pool.Close();
+        // A session that is merely dropped can keep running. Closing one whose window just
+        // went away can block inside Windows, and our caller holds the lock every other
+        // picture needs, so it happens on a thread of its own.
+        let (session, pool) = (self.session.clone(), self.pool.clone());
+        let closing = std::thread::Builder::new()
+            .name("oc-capture-close".into())
+            .spawn(move || {
+                let _ = session.Close();
+                let _ = pool.Close();
+            });
+        if let Err(e) = closing {
+            eprintln!("opencontrol: an unused window capture stays open ({e})");
+        }
     }
 }
 
