@@ -13,7 +13,7 @@ import re
 import sys
 import time
 
-from mcp_client import Client, ToolError, find_window, start_fixture, text
+from mcp_client import Client, ToolError, allow_my_desktop, find_window, start_fixture, text
 
 TITLE = "OC Real Input"
 PRIVATE = "OC Private Window"
@@ -121,6 +121,7 @@ if __name__ == "__main__":
     opts = ap.parse_args()
     if not opts.use_my_desktop:
         ap.error("this test takes over mouse and keyboard; add --use-my-desktop to confirm")
+    allow_my_desktop()
     results = []
     form = start_fixture("forms", "-Interactive", "-Title", TITLE)
     client = Client(opts.exe)

@@ -12,9 +12,13 @@ import threading
 import time
 from pathlib import Path
 
+from isolated import require_isolation
+
 HERE = Path(__file__).resolve().parent
 FIXTURES = HERE / "fixtures"
 TITLES = {"forms": "OC Fixture Forms", "wpf": "OC Fixture WPF", "web": "OC Fixture Page"}
+
+on_my_desktop = False
 
 
 class ToolError(RuntimeError):
@@ -23,13 +27,13 @@ class ToolError(RuntimeError):
 
 class Client:
     def __init__(self, exe: str | Path, env: dict | None = None, protocol: str = "2024-11-05",
-                 handshake: bool = True):
+                 handshake: bool = True, creationflags: int = 0):
         base = {k: v for k, v in os.environ.items() if not k.startswith("OPENCONTROL_")}
         # Never pick up the user's own blocklist file.
         base["OPENCONTROL_BLOCKLIST"] = str(HERE / "no-such-blocklist.json")
         base.update(env or {})
         self.p = subprocess.Popen([str(exe)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                  stderr=subprocess.DEVNULL, env=base)
+                                  stderr=subprocess.DEVNULL, env=base, creationflags=creationflags)
         self.q: queue.Queue = queue.Queue()
         threading.Thread(target=self._pump, daemon=True).start()
         self.n = 0
@@ -90,7 +94,15 @@ def image_bytes(result) -> int:
     return sum(len(c["data"]) for c in result["content"] if c["type"] == "image")
 
 
+def allow_my_desktop():
+    """Only for tests that ask for it on the command line: windows there can take the focus."""
+    global on_my_desktop
+    on_my_desktop = True
+
+
 def start_fixture(kind: str, *args: str) -> subprocess.Popen:
+    if not on_my_desktop:
+        require_isolation()
     if kind == "web":
         edge = next((p for p in (
             Path(os.environ.get("ProgramFiles(x86)", "")) / "Microsoft/Edge/Application/msedge.exe",
@@ -108,6 +120,12 @@ def start_fixture(kind: str, *args: str) -> subprocess.Popen:
     return subprocess.Popen(["powershell", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File",
                              str(FIXTURES / script), *args],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def stop_fixture(p: subprocess.Popen):
+    """End a fixture and what it started: `powershell` can be a launcher for another process."""
+    subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True)
+    p.wait()
 
 
 def clean_fixture_profile():

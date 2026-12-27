@@ -8,6 +8,7 @@ tests/real_input_test.py, which needs a free desktop.
 import argparse
 import json
 import re
+import subprocess
 import sys
 import time
 import unittest
@@ -119,6 +120,29 @@ class Protocol(unittest.TestCase):
         self.assertNotIn("run_powershell", names)
         with self.assertRaisesRegex(ToolError, "not found"):
             c.call("run_powershell", script="1")
+
+    def test_commands_on_the_hidden_console_do_not_disturb_each_other(self):
+        # The way desktop apps start a server: a console without a window.
+        c = self.client(creationflags=subprocess.CREATE_NO_WINDOW)
+
+        def cmd(line):
+            return json.loads(text(c.call("run_command", program="cmd", args=["/c", line])))
+
+        before = cmd("chcp")["stdout"]
+        self.assertIn("1252", cmd("chcp 1252")["stdout"])
+        self.assertEqual(cmd("chcp")["stdout"], before)
+        # One that is still running keeps its code page when others end.
+        slow = c.start("tools/call", {"name": "run_command", "arguments": {
+            "program": "cmd", "args": ["/c", "chcp 1252 >nul & ping -n 3 127.0.0.1 >nul & chcp"]}})
+        time.sleep(0.5)
+        self.assertEqual(cmd("chcp")["stdout"], before)
+        self.assertIn("1252", text(c.finish(slow)))
+        # Ctrl+C sent to everything on the console ends neither the server nor the next command.
+        c.call("run_powershell", script="""
+            $k = Add-Type -PassThru -Name K -Namespace OC -MemberDefinition \
+                '[DllImport("kernel32.dll")] public static extern bool GenerateConsoleCtrlEvent(uint e, uint g);'
+            [void]$k::GenerateConsoleCtrlEvent(0, 0); Start-Sleep -Milliseconds 300""".replace("\\\n", ""))
+        self.assertEqual(cmd("echo still here")["stdout"].strip(), "still here")
 
 
 class Forms(Base):

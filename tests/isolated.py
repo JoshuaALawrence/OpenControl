@@ -63,6 +63,22 @@ def require_isolation() -> None:
         sys.exit(f"refusing to run on desktop '{name}'; start this through tests/isolated.py")
 
 
+def end_leftovers(desktop) -> None:
+    """Store apps such as Notepad run outside the job, so end what still has a window here."""
+    pids = set()
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, w.HWND, w.LPARAM)
+    def visit(hwnd, _):
+        pid = w.DWORD()
+        u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        pids.add(pid.value)
+        return True
+
+    u32.EnumDesktopWindows(w.HANDLE(desktop), visit, 0)
+    for pid in pids - {0, os.getpid()}:
+        subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True)
+
+
 def run(argv: list[str]) -> int:
     name = f"oc-test-{os.getpid()}"
     u32.CreateDesktopW.restype = w.HANDLE
@@ -101,6 +117,7 @@ def run(argv: list[str]) -> int:
     code = w.DWORD()
     k32.GetExitCodeProcess(w.HANDLE(pi.hProcess), ctypes.byref(code))
     k32.CloseHandle(w.HANDLE(job))
+    end_leftovers(desktop)
     u32.CloseDesktop(w.HANDLE(desktop))
     return code.value
 
