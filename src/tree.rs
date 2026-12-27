@@ -12,8 +12,9 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::SAFEARRAY;
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
-use windows::core::{BSTR, VARIANT};
+use windows::core::BSTR;
 
 use crate::uia::{UIA_TIMEOUT, automation, control_type_name, not_null, register};
 use crate::winutil;
@@ -178,7 +179,7 @@ fn prop_f64(e: &IUIAutomationElement, id: UIA_PROPERTY_ID) -> Option<f64> {
 }
 fn prop_str(e: &IUIAutomationElement, id: UIA_PROPERTY_ID) -> String {
     BSTR::try_from(&prop(e, id))
-        .map(|b| b.to_string())
+        .map(|b| b.display().to_string())
         .unwrap_or_default()
 }
 
@@ -233,11 +234,11 @@ pub fn read_node(e: &IUIAutomationElement, depth: usize) -> Node {
         ct,
         name: clean(
             &unsafe { e.CachedName() }
-                .map(|b| b.to_string())
+                .map(|b| b.display().to_string())
                 .unwrap_or_default(),
         ),
         aid: unsafe { e.CachedAutomationId() }
-            .map(|b| b.to_string())
+            .map(|b| b.display().to_string())
             .unwrap_or_default(),
         rect,
         visible: rect,
@@ -901,13 +902,13 @@ fn focused_text(n: &Node) -> (Option<String>, Option<String>) {
             .ok()
             .and_then(|r| r.GetElement(0).ok())
             .and_then(|r| r.GetText(200).ok())
-            .and_then(|s| nonempty(s.to_string()));
+            .and_then(|s| nonempty(s.display().to_string()));
         // A page's text is already in the tree, and short values are on the control's line.
         let document = (!n.web)
             .then(|| tp.DocumentRange().ok())
             .flatten()
             .and_then(|r| r.GetText(CAP).ok())
-            .and_then(|s| nonempty(s.to_string()))
+            .and_then(|s| nonempty(s.display().to_string()))
             .filter(|s| s.chars().count() > VALUE_CHARS || s.contains(['\n', '\r']));
         (selected, document)
     }

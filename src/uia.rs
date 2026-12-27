@@ -5,8 +5,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
-use windows::core::{BSTR, Interface, VARIANT};
+use windows::core::{BSTR, Interface};
 
 use crate::tree::{self, Fetch, Node, Rect};
 use crate::winutil;
@@ -659,7 +660,10 @@ pub fn set_value(index: usize, value: &str) -> Result<String, String> {
             if live.node.password {
                 return Ok(format!("Set element [{index}] (password, not read back)."));
             }
-            let now = vp.CurrentValue().map(|b| b.to_string()).unwrap_or_default();
+            let now = vp
+                .CurrentValue()
+                .map(|b| b.display().to_string())
+                .unwrap_or_default();
             let plain = |s: &str| s.replace("\r\n", "\n").replace('\r', "\n");
             return Ok(if plain(&now) == plain(value) {
                 format!("Set element [{index}]; the control now holds exactly that value.")

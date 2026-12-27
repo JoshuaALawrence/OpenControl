@@ -8,8 +8,9 @@ use windows::Win32::System::Com::StructuredStorage::PROPBAG2;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, CoCreateInstance, STREAM_SEEK_CUR, STREAM_SEEK_SET,
 };
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Shell::SHCreateMemStream;
-use windows::core::{Error, PWSTR, Result, VARIANT};
+use windows::core::{Error, PWSTR, Result};
 
 /// Encode with the JPEG encoder built into Windows, at full colour resolution so that
 /// coloured text keeps its edges. Fails on a thread without COM.

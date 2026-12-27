@@ -149,7 +149,7 @@ fn listen_raw_input() -> windows::core::Result<()> {
             0,
             0,
             0,
-            HWND_MESSAGE,
+            Some(HWND_MESSAGE),
             None,
             None,
             None,
@@ -174,7 +174,7 @@ fn listen_raw_input() -> windows::core::Result<()> {
             }
             DispatchMessageW(&msg);
         }
-        Err(windows::core::Error::from_win32())
+        Err(windows::core::Error::from_thread())
     }
 }
 

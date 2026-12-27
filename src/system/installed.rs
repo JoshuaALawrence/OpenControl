@@ -104,7 +104,7 @@ fn running_exe_paths() -> Vec<String> {
             }
             if let Ok(h) = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, false, pid) {
                 let mut buf = [0u16; MAX_PATH as usize];
-                let n = GetModuleFileNameExW(h, None, &mut buf);
+                let n = GetModuleFileNameExW(Some(h), None, &mut buf);
                 let _ = CloseHandle(h);
                 if n > 0 {
                     paths.push(String::from_utf16_lossy(&buf[..n as usize]).to_ascii_lowercase());

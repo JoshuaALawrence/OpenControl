@@ -1,7 +1,7 @@
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{
-    BOOL, CloseHandle, ERROR_ACCESS_DENIED, HANDLE, HWND, LPARAM, POINT, RECT, TRUE, WPARAM,
+    CloseHandle, ERROR_ACCESS_DENIED, HANDLE, HWND, LPARAM, POINT, RECT, TRUE, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
@@ -26,6 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowPos, ShowWindowAsync, WM_CLOSE, WS_CHILD, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
     WindowFromPoint,
 };
+use windows::core::BOOL;
 use windows::core::{PCWSTR, PWSTR};
 
 /// How long to wait for another application to carry out a window request.
@@ -41,7 +42,7 @@ pub fn id_from_hwnd(hwnd: HWND) -> i64 {
 }
 
 pub fn is_window(hwnd: HWND) -> bool {
-    unsafe { IsWindow(hwnd).as_bool() }
+    unsafe { IsWindow(Some(hwnd)).as_bool() }
 }
 
 pub fn foreground_window() -> Option<HWND> {
@@ -168,7 +169,7 @@ pub fn transient_popups(target: HWND) -> Vec<HWND> {
             let prev = GetWindow(cur, GW_HWNDPREV);
             match prev {
                 Ok(p) if !p.0.is_null() => {
-                    if !IsWindow(p).as_bool() {
+                    if !IsWindow(Some(p)).as_bool() {
                         break;
                     }
                     above.push(p);
@@ -473,7 +474,7 @@ pub fn activate(hwnd: HWND) -> bool {
         }
         let _ = SetWindowPos(
             hwnd,
-            HWND_TOP,
+            Some(HWND_TOP),
             0,
             0,
             0,
@@ -515,7 +516,7 @@ fn spawn_detached(program: &str) -> windows::core::Result<()> {
     unsafe {
         CreateProcessW(
             PCWSTR::null(),
-            PWSTR(command.as_mut_ptr()),
+            Some(PWSTR(command.as_mut_ptr())),
             None,
             None,
             false,
@@ -598,7 +599,8 @@ pub fn window_state(hwnd: HWND, state: &str) -> Result<(), String> {
 /// Request a window to close (posts WM_CLOSE; the app may prompt to save).
 pub fn close_window(hwnd: HWND) -> Result<(), String> {
     unsafe {
-        PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| format!("close failed: {e}"))
+        PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0))
+            .map_err(|e| format!("close failed: {e}"))
     }
 }
 
@@ -612,7 +614,7 @@ pub fn set_topmost(hwnd: HWND, enabled: bool) -> Result<(), String> {
     unsafe {
         SetWindowPos(
             hwnd,
-            target,
+            Some(target),
             0,
             0,
             0,
@@ -652,7 +654,7 @@ pub fn set_window_bounds(
         let before = window_rect(hwnd);
         SetWindowPos(
             hwnd,
-            HWND_TOP,
+            Some(HWND_TOP),
             x,
             y,
             width,

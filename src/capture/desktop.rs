@@ -4,7 +4,7 @@ use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{ExtendedColorType, ImageEncoder, Rgba, RgbaImage};
 use serde_json::{Value, json};
 use std::sync::Mutex;
-use windows::Win32::Foundation::{BOOL, LPARAM, RECT};
+use windows::Win32::Foundation::{LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateDCW, DeleteDC, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
     SRCCOPY,
@@ -13,6 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
     SM_YVIRTUALSCREEN,
 };
+use windows::core::BOOL;
 use windows::core::w;
 
 use crate::capture::{Bitmap, Canvas, jpeg, resize};
@@ -146,8 +147,18 @@ pub fn capture_region(x: i32, y: i32, width: i32, height: i32) -> Result<Bitmap,
             return Err("CreateDCW(DISPLAY) failed".into());
         }
         let result = Canvas::new(screen_dc, width, height).and_then(|canvas| {
-            BitBlt(canvas.dc, 0, 0, width, height, screen_dc, x, y, SRCCOPY)
-                .map_err(|e| format!("BitBlt failed: {e}"))?;
+            BitBlt(
+                canvas.dc,
+                0,
+                0,
+                width,
+                height,
+                Some(screen_dc),
+                x,
+                y,
+                SRCCOPY,
+            )
+            .map_err(|e| format!("BitBlt failed: {e}"))?;
             Ok(canvas.into_bitmap(x, y))
         });
         let _ = DeleteDC(screen_dc);

@@ -82,8 +82,20 @@ class Protocol(unittest.TestCase):
         for version in ("2024-11-05", "2025-06-18", "2025-11-25"):
             self.assertEqual(self.client(protocol=version).init["protocolVersion"], version)
 
+    def test_the_newest_revision_needs_no_handshake(self):
+        c = self.client(handshake=False)
+        meta = {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                          "io.modelcontextprotocol/clientInfo": {"name": "oc-test", "version": "0"},
+                          "io.modelcontextprotocol/clientCapabilities": {}}}
+        found = c.request("server/discover", meta)
+        self.assertIn("2026-07-28", found["supportedVersions"])
+        listed = c.request("tools/list", meta)
+        self.assertGreater(listed["ttlMs"], 0)
+        r = c.request("tools/call", {"name": "list_windows", "arguments": {}, **meta})
+        self.assertIn("windows", text(r))
+
     def test_every_earlier_tool_and_argument_still_exists(self):
-        old = json.loads((FIXTURES / "tools-0.2.json").read_text())
+        old = json.loads((FIXTURES / "tools-0.1.json").read_text())
         now = {t["name"]: t["inputSchema"] for t in self.client().request("tools/list")["tools"]}
         for name, spec in old.items():
             self.assertIn(name, now)
@@ -99,7 +111,6 @@ class Protocol(unittest.TestCase):
         self.assertTrue(by["get_ui_tree"]["annotations"]["readOnlyHint"])
         self.assertNotIn("annotations", by["kill_process"])
         self.assertLess(len(self.client().init["instructions"]), 2048)
-
 
     def test_short_tool_list_hides_and_refuses_the_rest(self):
         c = self.client(env={"OPENCONTROL_TOOLS": "core"})

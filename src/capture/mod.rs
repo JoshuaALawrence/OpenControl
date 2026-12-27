@@ -108,12 +108,12 @@ impl Canvas {
             ..Default::default()
         };
         unsafe {
-            let dc = CreateCompatibleDC(like);
+            let dc = CreateCompatibleDC(Some(like));
             if dc.is_invalid() {
                 return Err("CreateCompatibleDC failed".into());
             }
             let mut bits = std::ptr::null_mut();
-            match CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
+            match CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
                 Ok(bmp) if !bits.is_null() => Ok(Canvas {
                     dc,
                     bmp,

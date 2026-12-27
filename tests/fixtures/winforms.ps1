@@ -1,10 +1,15 @@
 # Test window: a settings-style form plus a long list. Shown without activation unless -Interactive.
-param([int]$X = 40, [int]$Y = 40, [string]$Title = "OC Fixture Forms", [int]$Items = 600, [switch]$Interactive)
+# -Behind drops it below every other window.
+param([int]$X = 40, [int]$Y = 40, [string]$Title = "OC Fixture Forms", [int]$Items = 600, [switch]$Interactive, [switch]$Behind)
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -ReferencedAssemblies System.Windows.Forms @"
 public class QuietForm : System.Windows.Forms.Form {
   public static bool Interactive;
   protected override bool ShowWithoutActivation { get { return !Interactive; } }
+  [System.Runtime.InteropServices.DllImport("user32.dll")]
+  static extern bool SetWindowPos(System.IntPtr h, System.IntPtr after, int x, int y, int w, int t, uint flags);
+  // HWND_BOTTOM without moving, sizing or activating.
+  public void Lower() { SetWindowPos(Handle, (System.IntPtr)1, 0, 0, 0, 0, 0x13); }
   protected override System.Windows.Forms.CreateParams CreateParams {
     get { var p = base.CreateParams; if (!Interactive) p.ExStyle |= 0x08000000; return p; } }
 }
@@ -50,4 +55,5 @@ $f.Controls.Add($list)
 $tree = New-Object Windows.Forms.TreeView; $tree.AccessibleDescription = "Folders"; $tree.SetBounds(20, 380, 380, 280)
 foreach ($i in 1..15) { $p = $tree.Nodes.Add("Folder $i"); foreach ($j in 1..6) { [void]$p.Nodes.Add("File $i.$j") } }
 $tree.Nodes[0].Expand(); $f.Controls.Add($tree)
+if ($Behind) { $f.add_Shown({ $f.Lower() }) }
 [Windows.Forms.Application]::Run($f)

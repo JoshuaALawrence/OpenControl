@@ -9,8 +9,9 @@ use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::ErrorCode;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResult, Content, Implementation, ListToolsResult,
-    PaginatedRequestParams, ProtocolVersion, ServerCapabilities, ServerInfo, Tool, ToolAnnotations,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
+    ListToolsResult, PaginatedRequestParams, ProtocolVersion, ServerCapabilities, ServerConfig,
+    Tool, ToolAnnotations,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, ServiceExt, tool, tool_router};
@@ -72,15 +73,17 @@ fn blocked_err() -> McpError {
     mcp_err(blocklist::BLOCKED_MSG)
 }
 fn text_ok(s: impl Into<String>) -> Result<CallToolResult, McpError> {
-    Ok(CallToolResult::success(vec![Content::text(s.into())]))
+    Ok(CallToolResult::success(vec![ContentBlock::text(s.into())]))
 }
 fn json_ok(v: &Value) -> Result<CallToolResult, McpError> {
-    Ok(CallToolResult::success(vec![Content::text(v.to_string())]))
+    Ok(CallToolResult::success(vec![ContentBlock::text(
+        v.to_string(),
+    )]))
 }
 fn seen_ok(seen: agent::Seen) -> Result<CallToolResult, McpError> {
-    let mut parts = vec![Content::text(seen.text)];
+    let mut parts = vec![ContentBlock::text(seen.text)];
     if let Some((b64, mime)) = seen.image {
-        parts.push(Content::image(b64, mime));
+        parts.push(ContentBlock::image(b64, mime));
     }
     Ok(CallToolResult::success(parts))
 }
@@ -89,8 +92,8 @@ fn is_detailed(format: &Option<String>) -> bool {
 }
 fn image_ok(text: String, b64: String, mime: String) -> Result<CallToolResult, McpError> {
     Ok(CallToolResult::success(vec![
-        Content::text(text),
-        Content::image(b64, mime),
+        ContentBlock::text(text),
+        ContentBlock::image(b64, mime),
     ]))
 }
 fn guard() -> Result<(), McpError> {
@@ -2308,8 +2311,8 @@ scrolls it into view, and refuses if it is disabled or gone."
 }
 
 impl ServerHandler for Cu {
-    fn get_info(&self) -> ServerInfo {
-        let mut info = ServerInfo::default();
+    fn get_info(&self) -> ServerConfig {
+        let mut info = ServerConfig::default();
         // The newest revision offered; older clients get the one they ask for.
         info.protocol_version = ProtocolVersion::LATEST;
         info.capabilities = ServerCapabilities::builder().enable_tools().build();
@@ -2323,7 +2326,8 @@ impl ServerHandler for Cu {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
-        Ok(ListToolsResult::with_all_items(self.tools.to_vec()))
+        // The list is fixed for the life of the process.
+        Ok(ListToolsResult::with_all_items(self.tools.to_vec()).with_ttl_ms(3_600_000))
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
@@ -2334,7 +2338,7 @@ impl ServerHandler for Cu {
         &self,
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResult, McpError> {
+    ) -> Result<CallToolResponse, McpError> {
         if self.get_tool(&request.name).is_none() {
             return Err(McpError::invalid_params("tool not found", None));
         }

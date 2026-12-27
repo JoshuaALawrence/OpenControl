@@ -282,7 +282,7 @@ fn run_engine(gray: &[u8], w: usize, h: usize) -> Result<Lines, String> {
     let result = engine
         .RecognizeAsync(&bitmap)
         .map_err(|e| format!("RecognizeAsync failed: {e}"))?
-        .get()
+        .join()
         .map_err(|e| format!("OCR await failed: {e}"))?;
     read_lines(&result).map_err(|e| format!("reading the OCR result failed: {e}"))
 }
@@ -294,7 +294,7 @@ fn read_lines(result: &OcrResult) -> windows::core::Result<Lines> {
         for word in line.Words()? {
             let r = word.BoundingRect()?;
             words.push(Word {
-                text: word.Text()?.to_string(),
+                text: word.Text()?.to_string_lossy(),
                 x: r.X,
                 y: r.Y,
                 w: r.Width,
@@ -398,7 +398,7 @@ pub fn available_languages() -> Vec<String> {
         if let Ok(langs) = OcrEngine::AvailableRecognizerLanguages() {
             for lang in langs {
                 if let Ok(tag) = lang.LanguageTag() {
-                    out.push(tag.to_string());
+                    out.push(tag.to_string_lossy());
                 }
             }
         }

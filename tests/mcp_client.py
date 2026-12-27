@@ -22,7 +22,8 @@ class ToolError(RuntimeError):
 
 
 class Client:
-    def __init__(self, exe: str | Path, env: dict | None = None, protocol: str = "2024-11-05"):
+    def __init__(self, exe: str | Path, env: dict | None = None, protocol: str = "2024-11-05",
+                 handshake: bool = True):
         base = {k: v for k, v in os.environ.items() if not k.startswith("OPENCONTROL_")}
         # Never pick up the user's own blocklist file.
         base["OPENCONTROL_BLOCKLIST"] = str(HERE / "no-such-blocklist.json")
@@ -32,6 +33,8 @@ class Client:
         self.q: queue.Queue = queue.Queue()
         threading.Thread(target=self._pump, daemon=True).start()
         self.n = 0
+        if not handshake:
+            return
         self.init = self.request("initialize", {"protocolVersion": protocol, "capabilities": {},
                                                 "clientInfo": {"name": "oc-test", "version": "0"}})
         self.notify("notifications/initialized")
