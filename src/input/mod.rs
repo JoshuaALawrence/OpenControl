@@ -114,6 +114,15 @@ fn send(input: INPUT) -> Result<(), String> {
     insert(&[input]).map_err(String::from)
 }
 
+/// Send a mouse event that does nothing: no movement, button or wheel. It makes
+/// OpenControl the source of the last input, which lets it change the foreground window.
+pub fn claim_last_input() -> Result<(), String> {
+    send(INPUT {
+        r#type: INPUT_MOUSE,
+        ..Default::default()
+    })
+}
+
 /// Send a release event, retrying briefly: a stuck button or modifier is worse than
 /// a short delay.
 fn release(up: INPUT) -> Result<(), String> {
@@ -652,6 +661,15 @@ mod tests {
                 assert!(events[i..].contains(&up), "{key} stuck in {events:?}");
             }
         }
+    }
+
+    #[test]
+    fn claiming_the_last_input_moves_and_presses_nothing() {
+        claim_last_input().unwrap();
+        let sent = LOG.take();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].r#type, INPUT_MOUSE);
+        assert_eq!(unsafe { sent[0].Anonymous.mi }, MOUSEINPUT::default());
     }
 
     #[test]

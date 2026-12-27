@@ -45,6 +45,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Escape stop also works during a long call and right after the server's own input
 - Open menus and dropdowns appear in window captures
 - Links to this repository in the guides, including the installer download command
+- `focus_window`, `observe` and `act` reach a window while another app, such as Firefox, holds the
+  foreground. Windows refused the switch before
+- Closing a window right after it was watched no longer blocks the next look until its time limit
 
 ## [0.1.0] - 2026-06-10
 

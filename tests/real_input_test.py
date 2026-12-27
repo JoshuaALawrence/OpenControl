@@ -10,18 +10,20 @@ clipboard. The last step asks you to press the physical Escape key; skip it with
 import argparse
 import json
 import re
+import subprocess
 import sys
 import time
 
-from mcp_client import Client, ToolError, allow_my_desktop, find_window, start_fixture, text
+from mcp_client import Client, ToolError, allow_my_desktop, find_window, start_fixture, stop_fixture, text
 
 TITLE = "OC Real Input"
 PRIVATE = "OC Private Window"
+SECOND = "OC Second Window"
 
 
 def check(name, ok, detail=""):
     print(f"[{'PASS' if ok else 'FAIL'}] {name}{'' if ok else ': ' + str(detail)[:400]}", flush=True)
-    results.append(ok)
+    results.append(bool(ok))
 
 
 def refused(client, word, name, **args):
@@ -39,6 +41,25 @@ def point(body, needle):
 
 def index(body, needle):
     return int(re.search(r"\[(\d+)\] \w+ " + re.escape(needle), body)[1])
+
+
+def switches(c, h):
+    """Windows refuses a foreground change from a process that did not send the last input."""
+    second = start_fixture("forms", "-Interactive", "-X", "90", "-Y", "90", "-Title", SECOND, "-Items", "5")
+    try:
+        other = find_window(c, SECOND)
+        time.sleep(0.5)
+        for n in range(1, 5):
+            # An empty mouse event from another process, as if the user had just used the PC.
+            subprocess.run([sys.executable, "-c", "import ctypes; ctypes.windll.user32.mouse_event(1, 0, 0, 0, 0)"],
+                           check=True)
+            target = (h, other)[n % 2]
+            said = text(c.call("focus_window", window_handle=target))
+            active = json.loads(text(c.call("get_active_window")))
+            check(f"focus_window after input elsewhere ({n})", "ok=true" in said and active["id"] == target,
+                  f"{said}, active: {active}")
+    finally:
+        stop_fixture(second)
 
 
 def run(c, h, opts):
@@ -126,7 +147,9 @@ if __name__ == "__main__":
     form = start_fixture("forms", "-Interactive", "-Title", TITLE)
     client = Client(opts.exe)
     try:
-        run(client, find_window(client, TITLE), opts)
+        handle = find_window(client, TITLE)
+        switches(client, handle)
+        run(client, handle, opts)
     finally:
         client.close()
         form.kill()

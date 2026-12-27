@@ -502,7 +502,15 @@ pub fn activate(hwnd: HWND) -> bool {
         if accepted && settled(there) {
             return true;
         }
-        // Foreground lock: Windows accepts the request from a thread that shares its
+        // Foreground lock: Windows accepts the request from the process that sent the
+        // last input. This works where sharing input state below does not, e.g. Firefox.
+        if crate::input::claim_last_input().is_ok()
+            && SetForegroundWindow(hwnd).as_bool()
+            && settled(there)
+        {
+            return true;
+        }
+        // Windows also accepts it from a thread that shares its
         // input state with the current foreground thread. Sharing it with a hung
         // thread would make us hang too.
         let fg = GetForegroundWindow();
