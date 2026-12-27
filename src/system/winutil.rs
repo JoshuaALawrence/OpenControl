@@ -1,23 +1,35 @@
 use std::ffi::c_void;
-use windows::core::PWSTR;
-use windows::Win32::Foundation::CloseHandle;
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT, TRUE, WPARAM};
+use std::time::{Duration, Instant};
+use windows::core::{PCWSTR, PWSTR};
+use windows::Win32::Foundation::{
+    CloseHandle, BOOL, ERROR_ACCESS_DENIED, HANDLE, HWND, LPARAM, POINT, RECT, TRUE, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
+use windows::Win32::Security::{
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel,
+    TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+};
 use windows::Win32::System::Threading::{
-    AttachThreadInput, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    AttachThreadInput, CreateProcessW, GetCurrentProcess, GetCurrentThreadId, OpenProcess,
+    OpenProcessToken, QueryFullProcessImageNameW, CREATE_NEW_CONSOLE, PROCESS_INFORMATION,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindow,
-    GetWindowDisplayAffinity, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, MoveWindow,
-    PostMessageW, SetForegroundWindow, SetWindowPos, ShowWindow, WindowFromPoint, GA_ROOT,
-    GWL_EXSTYLE, GWL_STYLE, GW_HWNDPREV, GW_OWNER, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, WM_CLOSE, WS_CHILD,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    GetAncestor, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowDisplayAffinity,
+    GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+    IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PeekMessageW, PostMessageW,
+    SetForegroundWindow, SetWindowPos, ShowWindowAsync, WindowFromPoint, GA_ROOT, GA_ROOTOWNER,
+    GWL_EXSTYLE, GWL_STYLE, GW_HWNDPREV, GW_OWNER, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, MSG,
+    PM_NOREMOVE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, WM_CLOSE, WS_CHILD, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
+
+/// How long to wait for another application to carry out a window request.
+const SETTLE: Duration = Duration::from_millis(300);
 
 use crate::protocol::Window;
 
@@ -237,17 +249,21 @@ pub fn process_path(pid: u32) -> Option<String> {
     }
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let mut buf = vec![0u16; 260];
-        let mut size = buf.len() as u32;
-        let res = QueryFullProcessImageNameW(
-            handle,
-            PROCESS_NAME_WIN32,
-            PWSTR(buf.as_mut_ptr()),
-            &mut size,
-        );
+        // The second size is the longest path Windows supports.
+        let path = [260usize, 32_768].into_iter().find_map(|len| {
+            let mut buf = vec![0u16; len];
+            let mut size = len as u32;
+            QueryFullProcessImageNameW(
+                handle,
+                PROCESS_NAME_WIN32,
+                PWSTR(buf.as_mut_ptr()),
+                &mut size,
+            )
+            .ok()?;
+            Some(String::from_utf16_lossy(&buf[..size as usize]))
+        });
         let _ = CloseHandle(handle);
-        res.ok()?;
-        Some(String::from_utf16_lossy(&buf[..size as usize]))
+        path
     }
 }
 
@@ -320,34 +336,205 @@ pub fn list_windows() -> Vec<Window> {
     enum_top_level().into_iter().map(to_window).collect()
 }
 
+/// True if Windows considers the window's thread unresponsive (no message handling
+/// for about 5 seconds).
+pub fn is_hung(hwnd: HWND) -> bool {
+    unsafe { IsHungAppWindow(hwnd).as_bool() }
+}
+
+/// Integrity level of a process (`None` = ourselves). Medium is 0x2000, high (run as
+/// administrator) 0x3000.
+fn integrity_level(pid: Option<u32>) -> windows::core::Result<u32> {
+    struct Owned(HANDLE);
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+    unsafe {
+        let process = Owned(match pid {
+            Some(pid) => OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?,
+            None => GetCurrentProcess(),
+        });
+        let mut token = HANDLE::default();
+        OpenProcessToken(process.0, TOKEN_QUERY, &mut token)?;
+        let token = Owned(token);
+        // u64 elements give the buffer the alignment of the structure read from it.
+        let mut buf = [0u64; 16];
+        let mut len = 0u32;
+        GetTokenInformation(
+            token.0,
+            TokenIntegrityLevel,
+            Some(buf.as_mut_ptr() as *mut c_void),
+            std::mem::size_of_val(&buf) as u32,
+            &mut len,
+        )?;
+        let sid = (*(buf.as_ptr() as *const TOKEN_MANDATORY_LABEL)).Label.Sid;
+        let count = *GetSidSubAuthorityCount(sid) as u32;
+        Ok(*GetSidSubAuthority(sid, count.saturating_sub(1)))
+    }
+}
+
+/// `theirs` is `None` when Windows refused to tell. It refuses for processes above us,
+/// so without administrator rights that counts as elevated.
+fn is_above(theirs: Option<u32>, ours: u32) -> bool {
+    const HIGH: u32 = 0x3000;
+    match theirs {
+        Some(theirs) => theirs > ours,
+        None => ours < HIGH,
+    }
+}
+
+/// True if a process runs at a higher integrity level than OpenControl. Windows then
+/// silently drops our input to its windows (UIPI). `SendInput` does not report this,
+/// so callers need this check to tell the user.
+pub fn is_elevated_above_us(pid: u32) -> bool {
+    let Ok(ours) = integrity_level(None) else {
+        return false;
+    };
+    match integrity_level(Some(pid)) {
+        Ok(theirs) => is_above(Some(theirs), ours),
+        Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => is_above(None, ours),
+        Err(_) => false, // no such process
+    }
+}
+
+/// Poll `done` until it holds or the settle time is over.
+fn settled(done: impl Fn() -> bool) -> bool {
+    let begun = Instant::now();
+    loop {
+        if done() {
+            return true;
+        }
+        if begun.elapsed() >= SETTLE {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// True if the window, or a modal dialog that blocks it, is in the foreground.
+fn is_foreground(hwnd: HWND) -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        fg == hwnd
+            || (!fg.0.is_null()
+                && !IsWindowEnabled(hwnd).as_bool()
+                && GetAncestor(fg, GA_ROOTOWNER) == hwnd)
+    }
+}
+
+/// Shares input state with another thread until dropped.
+struct AttachedInput {
+    ours: u32,
+    theirs: u32,
+}
+
+impl AttachedInput {
+    fn new(theirs: u32) -> Option<Self> {
+        unsafe {
+            let ours = GetCurrentThreadId();
+            if theirs == 0 || theirs == ours {
+                return None;
+            }
+            // Attaching fails for a thread without a message queue; peeking creates it.
+            let _ = PeekMessageW(&mut MSG::default(), None, 0, 0, PM_NOREMOVE);
+            AttachThreadInput(ours, theirs, true)
+                .as_bool()
+                .then_some(AttachedInput { ours, theirs })
+        }
+    }
+}
+
+impl Drop for AttachedInput {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = AttachThreadInput(self.ours, self.theirs, false);
+        }
+    }
+}
+
+/// Bring a window to the foreground. True only if it verifiably got there.
+///
+/// Uses only requests that do not wait for the target, so a hung application cannot
+/// block the caller.
 pub fn activate(hwnd: HWND) -> bool {
     if !is_window(hwnd) {
         return false;
     }
     unsafe {
-        if IsIconic(hwnd).as_bool() {
-            let _ = ShowWindow(hwnd, SW_RESTORE);
-        } else {
-            let _ = ShowWindow(hwnd, SW_SHOW);
-        }
-        let _ = BringWindowToTop(hwnd);
-        if SetForegroundWindow(hwnd).as_bool() {
+        let minimized = IsIconic(hwnd).as_bool();
+        if !minimized && is_foreground(hwnd) {
             return true;
         }
-        // Foreground-lock workaround: attach to the current foreground thread.
+        if minimized {
+            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+        } else if !IsWindowVisible(hwnd).as_bool() {
+            let _ = ShowWindowAsync(hwnd, SW_SHOW);
+        }
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOP,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+        );
+        let accepted = SetForegroundWindow(hwnd).as_bool();
+        let there = || is_foreground(hwnd) && !IsIconic(hwnd).as_bool();
+        if accepted && settled(there) {
+            return true;
+        }
+        // Foreground lock: Windows accepts the request from a thread that shares its
+        // input state with the current foreground thread. Sharing it with a hung
+        // thread would make us hang too.
         let fg = GetForegroundWindow();
-        let target_thread = GetWindowThreadProcessId(hwnd, None);
-        let fg_thread = GetWindowThreadProcessId(fg, None);
-        let _ = AttachThreadInput(fg_thread, target_thread, true);
-        let _ = BringWindowToTop(hwnd);
-        let ok = SetForegroundWindow(hwnd).as_bool();
-        let _ = AttachThreadInput(fg_thread, target_thread, false);
-        ok
+        if !fg.0.is_null() && !is_hung(fg) && !is_hung(hwnd) {
+            if let Some(_attached) = AttachedInput::new(GetWindowThreadProcessId(fg, None)) {
+                let _ = SetForegroundWindow(hwnd);
+            }
+        }
+        settled(there)
     }
 }
 
+/// Start a program without handing it our standard streams: those carry the MCP
+/// protocol, and std's `Command` would pass them on.
+fn spawn_detached(program: &str) -> windows::core::Result<()> {
+    let mut command: Vec<u16> = format!("\"{}\"", program.trim_matches('"'))
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let startup = STARTUPINFOW {
+        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let mut process = PROCESS_INFORMATION::default();
+    unsafe {
+        CreateProcessW(
+            PCWSTR::null(),
+            PWSTR(command.as_mut_ptr()),
+            None,
+            None,
+            false,
+            CREATE_NEW_CONSOLE,
+            None,
+            PCWSTR::null(),
+            &startup,
+            &mut process,
+        )?;
+        let _ = CloseHandle(process.hThread);
+        let _ = CloseHandle(process.hProcess);
+    }
+    Ok(())
+}
+
 pub fn launch_app(app: &str) -> Result<(), String> {
-    use std::process::Command;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
     let app = app.trim();
     if app.is_empty() {
         return Err("empty app identifier".into());
@@ -356,15 +543,33 @@ pub fn launch_app(app: &str) -> Result<(), String> {
     let looks_like_path =
         app.contains('\\') || app.contains('/') || app.to_ascii_lowercase().ends_with(".exe");
     if looks_like_path {
-        match Command::new(app).spawn() {
-            Ok(_) => return Ok(()),
-            Err(e) => return Err(format!("spawn failed: {e}")),
-        }
+        return spawn_detached(app).map_err(|e| format!("spawn failed: {e}"));
     }
     // Otherwise use the shell so aliases / URIs (calc, notepad, ms-settings:) resolve.
-    match Command::new("cmd").args(["/c", "start", "", app]).spawn() {
-        Ok(_) => Ok(()),
-        Err(e) => Err(format!("shell start failed: {e}")),
+    Command::new("cmd")
+        .args(["/c", "start", "", app])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("shell start failed: {e}"))
+}
+
+fn require_window(hwnd: HWND) -> Result<(), String> {
+    if is_window(hwnd) {
+        Ok(())
+    } else {
+        Err("window is not open".into())
+    }
+}
+
+fn require_responsive(hwnd: HWND) -> Result<(), String> {
+    if is_hung(hwnd) {
+        Err("the window is not responding; the change takes effect if it recovers".into())
+    } else {
+        Ok(())
     }
 }
 
@@ -376,8 +581,17 @@ pub fn window_state(hwnd: HWND, state: &str) -> Result<(), String> {
         "restore" | "normal" => SW_RESTORE,
         other => return Err(format!("unknown window state: {other}")),
     };
+    require_window(hwnd)?;
     unsafe {
-        let _ = ShowWindow(hwnd, cmd);
+        let _ = ShowWindowAsync(hwnd, cmd);
+        require_responsive(hwnd)?;
+        let was_minimized = IsIconic(hwnd).as_bool();
+        settled(|| match cmd {
+            SW_MINIMIZE => IsIconic(hwnd).as_bool(),
+            SW_MAXIMIZE => IsZoomed(hwnd).as_bool(),
+            // Restoring a minimized window may bring it back maximized.
+            _ => !IsIconic(hwnd).as_bool() && (was_minimized || !IsZoomed(hwnd).as_bool()),
+        });
     }
     Ok(())
 }
@@ -404,10 +618,16 @@ pub fn set_topmost(hwnd: HWND, enabled: bool) -> Result<(), String> {
             0,
             0,
             0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
         )
-        .map_err(|e| format!("set_topmost failed: {e}"))
+        .map_err(|e| format!("set_topmost failed: {e}"))?;
+        require_responsive(hwnd)?;
+        settled(|| {
+            let topmost = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+            topmost == enabled
+        });
     }
+    Ok(())
 }
 
 /// Move/resize a window to absolute virtual-desktop pixels (restores if min/maxed).
@@ -418,13 +638,162 @@ pub fn set_window_bounds(
     width: i32,
     height: i32,
 ) -> Result<(), String> {
+    require_window(hwnd)?;
     unsafe {
-        if IsIconic(hwnd).as_bool() || IsZoomed(hwnd).as_bool() {
-            let _ = ShowWindow(hwnd, SW_RESTORE);
+        let arranged = || IsIconic(hwnd).as_bool() || IsZoomed(hwnd).as_bool();
+        if arranged() {
+            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+            require_responsive(hwnd)?;
+            // A window minimized from the maximized state needs a second restore.
+            if !settled(|| !IsIconic(hwnd).as_bool()) || arranged() {
+                let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+                settled(|| !arranged());
+            }
         }
-        MoveWindow(hwnd, x, y, width, height, true).map_err(|e| format!("move failed: {e}"))
+        let before = window_rect(hwnd);
+        SetWindowPos(
+            hwnd,
+            HWND_TOP,
+            x,
+            y,
+            width,
+            height,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+        )
+        .map_err(|e| format!("move failed: {e}"))?;
+        require_responsive(hwnd)?;
+        // Applications may enforce their own size limits, so any change counts.
+        let wanted = Some((x, y, x.saturating_add(width), y.saturating_add(height)));
+        if before != wanted {
+            settled(|| window_rect(hwnd) != before);
+        }
     }
+    Ok(())
 }
 
 #[allow(dead_code)]
 pub fn unused_void(_p: *mut c_void) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use windows::core::w;
+    use windows::Win32::System::StationsAndDesktops::{
+        GetThreadDesktop, GetUserObjectInformationW, UOI_NAME,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    };
+
+    /// Window tests only run on the hidden desktop of tests/isolated.py.
+    fn on_hidden_desktop() -> bool {
+        let mut buf = [0u16; 128];
+        unsafe {
+            let desktop = GetThreadDesktop(GetCurrentThreadId()).unwrap();
+            let _ = GetUserObjectInformationW(
+                HANDLE(desktop.0),
+                UOI_NAME,
+                Some(buf.as_mut_ptr() as *mut c_void),
+                std::mem::size_of_val(&buf) as u32,
+                None,
+            );
+        }
+        let hidden = String::from_utf16_lossy(&buf).starts_with("oc-test");
+        if !hidden {
+            eprintln!("skipped: run through tests/isolated.py");
+        }
+        hidden
+    }
+
+    #[test]
+    fn hung_window_never_blocks_us() {
+        if !on_hidden_desktop() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let (stop, stopped) = mpsc::channel::<()>();
+        // The window's thread never handles messages.
+        let owner = std::thread::spawn(move || unsafe {
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("OC hung window"),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                50,
+                50,
+                300,
+                200,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            tx.send(id_from_hwnd(hwnd)).unwrap();
+            let _ = stopped.recv();
+        });
+        let hwnd = hwnd_from_id(rx.recv().unwrap());
+        std::thread::sleep(Duration::from_millis(5500));
+
+        let begun = Instant::now();
+        let outcome = (
+            activate(hwnd),
+            window_state(hwnd, "minimize"),
+            set_topmost(hwnd, true),
+            set_window_bounds(hwnd, 10, 10, 400, 300),
+        );
+        let took = begun.elapsed();
+        println!(
+            "hung={} activate/state/top/bounds {outcome:?} in {took:?}",
+            is_hung(hwnd)
+        );
+        assert!(took < Duration::from_secs(3), "{took:?}");
+        drop(stop);
+        owner.join().unwrap();
+        assert!(!activate(hwnd), "a closed window cannot be activated");
+        assert!(window_state(hwnd, "restore").is_err());
+    }
+
+    #[test]
+    fn integrity_comparison() {
+        assert!(is_above(Some(0x3000), 0x2000));
+        assert!(!is_above(Some(0x2000), 0x2000));
+        assert!(!is_above(Some(0x1000), 0x2000));
+        assert!(is_above(None, 0x2000));
+        assert!(!is_above(None, 0x3000));
+    }
+
+    #[test]
+    fn our_own_process_is_not_above_us() {
+        let level = integrity_level(None).unwrap();
+        assert!((0x1000..=0x4000).contains(&level), "{level:#x}");
+        assert!(!is_elevated_above_us(std::process::id()));
+        // Not a multiple of four, so it can never be a process id.
+        assert!(!is_elevated_above_us(3));
+        println!(
+            "own level {level:#x}, System above us: {}",
+            is_elevated_above_us(4)
+        );
+    }
+
+    #[test]
+    fn process_path_finds_this_test() {
+        let exe = std::env::current_exe().unwrap();
+        let found = process_path(std::process::id()).unwrap();
+        assert!(found.eq_ignore_ascii_case(&exe.to_string_lossy()));
+        assert_eq!(process_path(0), None);
+    }
+
+    #[test]
+    fn invalid_requests_fail_cleanly() {
+        let none = hwnd_from_id(0);
+        assert!(!activate(none));
+        assert!(!is_hung(none));
+        assert!(window_state(none, "sideways").is_err());
+        assert!(window_state(none, "minimize").is_err());
+        assert!(set_window_bounds(none, 0, 0, 1, 1).is_err());
+        assert!(launch_app("  ").is_err());
+        assert!(launch_app(r"C:\no\such\program-oc.exe").is_err());
+    }
+}

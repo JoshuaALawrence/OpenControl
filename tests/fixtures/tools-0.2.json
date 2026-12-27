@@ -1,0 +1,458 @@
+{
+"click": {
+"properties": [
+"button",
+"clicks",
+"x",
+"y"
+],
+"required": [
+"x",
+"y"
+]
+},
+"click_element": {
+"properties": [
+"button",
+"double",
+"element_index"
+],
+"required": [
+"element_index"
+]
+},
+"close_window": {
+"properties": [
+"window_handle"
+],
+"required": [
+"window_handle"
+]
+},
+"copy_selection": {
+"properties": [],
+"required": []
+},
+"double_click": {
+"properties": [
+"x",
+"y"
+],
+"required": [
+"x",
+"y"
+]
+},
+"drag": {
+"properties": [
+"button",
+"end_x",
+"end_y",
+"start_x",
+"start_y"
+],
+"required": [
+"end_x",
+"end_y",
+"start_x",
+"start_y"
+]
+},
+"find_elements": {
+"properties": [
+"control_type",
+"max_results",
+"name",
+"window_handle"
+],
+"required": [
+"window_handle"
+]
+},
+"find_image_on_screen": {
+"properties": [
+"all_matches",
+"region",
+"template_path",
+"threshold"
+],
+"required": [
+"template_path"
+]
+},
+"find_text": {
+"properties": [
+"region",
+"text"
+],
+"required": [
+"text"
+]
+},
+"focus_window": {
+"properties": [
+"window_handle"
+],
+"required": [
+"window_handle"
+]
+},
+"get_active_window": {
+"properties": [],
+"required": []
+},
+"get_blocklist": {
+"properties": [],
+"required": []
+},
+"get_clipboard": {
+"properties": [],
+"required": []
+},
+"get_cursor_position": {
+"properties": [],
+"required": []
+},
+"get_element_at_point": {
+"properties": [
+"x",
+"y"
+],
+"required": [
+"x",
+"y"
+]
+},
+"get_focused_element": {
+"properties": [],
+"required": []
+},
+"get_pixel_color": {
+"properties": [
+"x",
+"y"
+],
+"required": [
+"x",
+"y"
+]
+},
+"get_system_info": {
+"properties": [],
+"required": []
+},
+"get_ui_tree": {
+"properties": [
+"response_format",
+"window_handle"
+],
+"required": []
+},
+"hold_key": {
+"properties": [
+"keys",
+"seconds"
+],
+"required": [
+"keys",
+"seconds"
+]
+},
+"hotkey": {
+"properties": [
+"keys"
+],
+"required": [
+"keys"
+]
+},
+"invoke_element": {
+"properties": [
+"action",
+"element_index"
+],
+"required": [
+"element_index"
+]
+},
+"key_combo_sequence": {
+"properties": [
+"chords"
+],
+"required": [
+"chords"
+]
+},
+"kill_process": {
+"properties": [
+"force",
+"name",
+"pid"
+],
+"required": []
+},
+"launch_app": {
+"properties": [
+"app"
+],
+"required": [
+"app"
+]
+},
+"list_apps": {
+"properties": [],
+"required": []
+},
+"list_directory": {
+"properties": [
+"path"
+],
+"required": [
+"path"
+]
+},
+"list_key_names": {
+"properties": [],
+"required": []
+},
+"list_processes": {
+"properties": [
+"filter",
+"limit"
+],
+"required": []
+},
+"list_windows": {
+"properties": [],
+"required": []
+},
+"mouse_button": {
+"properties": [
+"action",
+"button",
+"x",
+"y"
+],
+"required": [
+"action"
+]
+},
+"move_mouse": {
+"properties": [
+"x",
+"y"
+],
+"required": [
+"x",
+"y"
+]
+},
+"move_resize_window": {
+"properties": [
+"height",
+"width",
+"window_handle",
+"x",
+"y"
+],
+"required": [
+"height",
+"width",
+"window_handle",
+"x",
+"y"
+]
+},
+"observe": {
+"properties": [
+"include_text",
+"marks",
+"response_format",
+"window_handle"
+],
+"required": []
+},
+"ocr": {
+"properties": [
+"region"
+],
+"required": []
+},
+"paste": {
+"properties": [
+"text"
+],
+"required": []
+},
+"press_key": {
+"properties": [
+"keys"
+],
+"required": [
+"keys"
+]
+},
+"read_file": {
+"properties": [
+"max_bytes",
+"path"
+],
+"required": [
+"path"
+]
+},
+"right_click": {
+"properties": [
+"x",
+"y"
+],
+"required": [
+"x",
+"y"
+]
+},
+"run_command": {
+"properties": [
+"args",
+"program"
+],
+"required": [
+"program"
+]
+},
+"run_powershell": {
+"properties": [
+"script"
+],
+"required": [
+"script"
+]
+},
+"save_screenshot": {
+"properties": [
+"path",
+"region"
+],
+"required": [
+"path"
+]
+},
+"screen_info": {
+"properties": [],
+"required": []
+},
+"scroll": {
+"properties": [
+"scroll_x",
+"scroll_y",
+"x",
+"y"
+],
+"required": [
+"x",
+"y"
+]
+},
+"set_clipboard": {
+"properties": [
+"text"
+],
+"required": [
+"text"
+]
+},
+"set_element_value": {
+"properties": [
+"element_index",
+"value"
+],
+"required": [
+"element_index",
+"value"
+]
+},
+"set_window_topmost": {
+"properties": [
+"enabled",
+"window_handle"
+],
+"required": [
+"enabled",
+"window_handle"
+]
+},
+"take_screenshot": {
+"properties": [
+"full_virtual",
+"grid",
+"image_format",
+"max_dimension",
+"monitor",
+"region",
+"show_cursor"
+],
+"required": []
+},
+"type_text": {
+"properties": [
+"per_key_delay_ms",
+"text"
+],
+"required": [
+"text"
+]
+},
+"wait": {
+"properties": [
+"seconds"
+],
+"required": [
+"seconds"
+]
+},
+"wait_for_screen_change": {
+"properties": [
+"poll_interval",
+"scope",
+"threshold",
+"timeout",
+"window_handle"
+],
+"required": []
+},
+"window_state": {
+"properties": [
+"state",
+"window_handle"
+],
+"required": [
+"state",
+"window_handle"
+]
+},
+"write_file": {
+"properties": [
+"content",
+"overwrite",
+"path"
+],
+"required": [
+"content",
+"path"
+]
+},
+"zoom": {
+"properties": [
+"height",
+"width",
+"x",
+"y"
+],
+"required": [
+"height",
+"width",
+"x",
+"y"
+]
+}
+}

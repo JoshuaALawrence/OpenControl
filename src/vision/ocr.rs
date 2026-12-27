@@ -126,3 +126,6 @@ pub fn available_languages() -> Vec<String> {
     });
     handle.join().unwrap_or_default()
 }
+pub fn find_phrase(_: &serde_json::Value, _: &str) -> Vec<serde_json::Value> {
+    Vec::new()
+}

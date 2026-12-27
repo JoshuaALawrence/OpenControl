@@ -8,6 +8,7 @@ public class QuietForm : System.Windows.Forms.Form {
     get { var p = base.CreateParams; p.ExStyle |= 0x08000000; return p; } }
 }
 "@
+[Windows.Forms.Application]::EnableVisualStyles()
 $f = New-Object QuietForm
 $f.Text = $Title; $f.StartPosition = 'Manual'; $f.ShowInTaskbar = $false
 $f.Location = New-Object Drawing.Point $X, $Y; $f.ClientSize = New-Object Drawing.Size 1100, 720
@@ -44,7 +45,7 @@ foreach ($i in 0..39) {
 $list = New-Object Windows.Forms.ListBox; $list.Name = "Records"; $list.AccessibleName = "Records"
 $list.SetBounds(820, 100, 260, 560); 1..$Items | ForEach-Object { [void]$list.Items.Add("Record number $_") }
 $f.Controls.Add($list)
-$tree = New-Object Windows.Forms.TreeView; $tree.AccessibleName = "Folders"; $tree.SetBounds(20, 380, 380, 280)
+$tree = New-Object Windows.Forms.TreeView; $tree.AccessibleDescription = "Folders"; $tree.SetBounds(20, 380, 380, 280)
 foreach ($i in 1..15) { $p = $tree.Nodes.Add("Folder $i"); foreach ($j in 1..6) { [void]$p.Nodes.Add("File $i.$j") } }
 $tree.Nodes[0].Expand(); $f.Controls.Add($tree)
 [Windows.Forms.Application]::Run($f)

@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 
 use serde::Deserialize;
 
@@ -167,6 +168,44 @@ impl Blocklist {
         let title = std::env::var("OPENCONTROL_BLOCK_TITLE").unwrap_or_default();
         bl.add_env_rules(&exe, &title);
         bl
+    }
+}
+
+static INSTALLED: OnceLock<Arc<Blocklist>> = OnceLock::new();
+
+pub const BLOCKED_MSG: &str = "target application is blocked by the user's OpenControl blocklist \
+     and cannot be seen or controlled";
+
+/// Make `bl` the list every window check in this process uses. Only the first call counts.
+pub fn install(bl: Arc<Blocklist>) {
+    let _ = INSTALLED.set(bl);
+}
+
+/// True when the user blocked this window, the window it sits in, or the one that owns it.
+pub fn blocks(hwnd: windows::Win32::Foundation::HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GA_ROOT, GA_ROOTOWNER};
+    let Some(bl) = INSTALLED.get().filter(|b| !b.is_empty()) else {
+        return false;
+    };
+    let family = unsafe {
+        [
+            hwnd,
+            GetAncestor(hwnd, GA_ROOT),
+            GetAncestor(hwnd, GA_ROOTOWNER),
+        ]
+    };
+    family
+        .into_iter()
+        .filter(|h| !h.is_invalid())
+        .any(|h| bl.is_blocked(&crate::winutil::window_info(h)))
+}
+
+/// Refuse a window the user blocked.
+pub fn allow(hwnd: windows::Win32::Foundation::HWND) -> Result<(), String> {
+    if blocks(hwnd) {
+        Err(BLOCKED_MSG.into())
+    } else {
+        Ok(())
     }
 }
 

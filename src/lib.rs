@@ -1,9 +1,11 @@
+pub mod agent;
 pub mod blocklist;
 pub mod capture;
 pub mod input;
 pub mod interrupt;
 pub mod protocol;
 pub mod system;
+pub mod tree;
 pub mod uia;
 pub mod vision;
 pub mod worker;

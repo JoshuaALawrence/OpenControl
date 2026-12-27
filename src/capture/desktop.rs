@@ -58,6 +58,19 @@ pub fn to_screen(x: i32, y: i32) -> (i32, i32) {
     (sx.round() as i32, sy.round() as i32)
 }
 
+/// Convert physical desktop pixels to the image-space coords `to_screen` takes.
+pub fn from_screen(x: i32, y: i32) -> (i32, i32) {
+    let v = *VIEW.lock().unwrap();
+    (
+        ((x - v.offset_x) as f64 * v.scale).round() as i32,
+        ((y - v.offset_y) as f64 * v.scale).round() as i32,
+    )
+}
+
+pub fn view() -> ViewState {
+    *VIEW.lock().unwrap()
+}
+
 // ---------------------------------------------------------------------------
 // Monitor enumeration
 // ---------------------------------------------------------------------------
@@ -357,6 +370,11 @@ pub fn annotate_grid(img: &mut RgbaImage, step: i32) {
 // ---------------------------------------------------------------------------
 // Scale + encode
 // ---------------------------------------------------------------------------
+pub const MODEL_MAX_DIM: u32 = 1568;
+pub const MODEL_MAX_TOKENS: u32 = 1568;
+pub fn scale_for_model(img: RgbaImage, d: u32, _t: u32) -> (RgbaImage, f64) {
+    scale_to(img, d)
+}
 pub fn scale_to(img: RgbaImage, max_dim: u32) -> (RgbaImage, f64) {
     if max_dim == 0 {
         return (img, 1.0);

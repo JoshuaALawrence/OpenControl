@@ -1,41 +1,53 @@
 use opencontrol::{
+    agent::{self, Aim, Condition, Do, Look, Step},
     blocklist, capture, desktop, input, installed, interrupt, ocr, redact, sys, uia, vision,
-    winutil, worker::Worker,
+    winutil,
+    worker::{self, Worker},
 };
 use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::ErrorCode;
 use rmcp::model::{
-    CallToolResult, Content, Implementation, ProtocolVersion, ServerCapabilities, ServerInfo,
+    CallToolRequestParams, CallToolResult, Content, Implementation, ListToolsResult,
+    PaginatedRequestParams, ProtocolVersion, ServerCapabilities, ServerInfo, Tool, ToolAnnotations,
 };
-use rmcp::{tool, tool_handler, tool_router, ErrorData as McpError, ServerHandler, ServiceExt};
+use rmcp::service::RequestContext;
+use rmcp::{tool, tool_router, ErrorData as McpError, RoleServer, ServerHandler, ServiceExt};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::sync::Arc;
+use std::time::Duration;
 
-const MAX_ELEMENTS: usize = 400;
-const MAX_DEPTH: usize = 60;
-const SCREENSHOT_MAX_DIM: u32 = 1568;
-const JPEG_QUALITY: u8 = 82;
-
-const INSTRUCTIONS: &str = "Full control of a Windows computer (all-native). Core loop:\n\
-1. list_windows to find a target window, then observe(window_handle) for ONE call that returns a \
-screenshot with numbered boxes over controls (Set-of-Marks) PLUS a compact accessibility tree where \
-every control has an [index] and its supported actions in {braces}.\n\
-2. Act by index: click_element / set_element_value / invoke_element with that index - most reliable.\n\
-3. Fall back to take_screenshot + coordinate click/drag for controls the tree doesn't expose. Aim for \
-the CENTER of elements. If a click doesn't register, observe again and use an index.\n\
-4. Built-in OCR (ocr / find_text) reads on-screen text with clickable boxes - no install needed.\n\
-Press the physical Escape key to stop automation at any time.";
+/// Kept short on purpose: some clients cut instructions at 2 KB.
+const INSTRUCTIONS: &str = "Full control of a Windows computer. Core loop:
+\
+1. list_windows, then observe(window_handle): a screenshot plus every visible control as one line: \
+[index] Type \"name\"=\"value\" states @x,y. An index stays valid while its control exists, even \
+after new observes.
+\
+2. act(steps) does several actions in one call (click, set_value, type, key, invoke, scroll, \
+wait_for), addressing controls by index or by name, waits until the window has settled and returns \
+only what changed. Prefer it over separate calls plus another observe.
+\
+3. Single actions: click_element, set_element_value, invoke_element. The last two need no mouse and \
+no focus.
+\
+4. No useful controls (games, canvas)? Click by coordinates, use find_text (OCR) or \
+find_image_on_screen.
+\
+Every x,y in a result, in the tree and in 'click' fields is in pixels of the latest screenshot and \
+goes straight into click/move/drag/scroll. Use wait_for instead of fixed waits.
+\
+The user can stop you at any time with the physical Escape key.";
 
 #[derive(Clone)]
 struct Cu {
     worker: Worker,
-    // Used by the #[tool_handler] macro for dispatch; not read directly.
-    #[allow(dead_code)]
-    tool_router: ToolRouter<Cu>,
+    tool_router: Arc<ToolRouter<Cu>>,
+    tools: Arc<Vec<Tool>>,
     // User-defined application blocklist (redaction + access control). Loaded
     // once at startup and never mutated by the AI.
     blocklist: Arc<blocklist::Blocklist>,
@@ -43,26 +55,37 @@ struct Cu {
 
 // ---- result helpers --------------------------------------------------------
 fn mcp_err(msg: impl Into<String>) -> McpError {
+    let msg = msg.into();
+    // The agent hears about the stop here, so the next call must not repeat it.
+    if msg == interrupt::INTERRUPT_MSG {
+        interrupt::clear_interrupt();
+        input::release_held_buttons();
+    }
     McpError {
         code: ErrorCode(-32603),
-        message: Cow::from(msg.into()),
+        message: Cow::from(msg),
         data: None,
     }
 }
 /// Error returned when a tool targets an application the user has blocked.
 fn blocked_err() -> McpError {
-    mcp_err(
-        "target application is blocked by the user's OpenControl blocklist and cannot be \
-         seen or controlled",
-    )
+    mcp_err(blocklist::BLOCKED_MSG)
 }
 fn text_ok(s: impl Into<String>) -> Result<CallToolResult, McpError> {
     Ok(CallToolResult::success(vec![Content::text(s.into())]))
 }
 fn json_ok(v: &Value) -> Result<CallToolResult, McpError> {
-    Ok(CallToolResult::success(vec![Content::text(
-        serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string()),
-    )]))
+    Ok(CallToolResult::success(vec![Content::text(v.to_string())]))
+}
+fn seen_ok(seen: agent::Seen) -> Result<CallToolResult, McpError> {
+    let mut parts = vec![Content::text(seen.text)];
+    if let Some((b64, mime)) = seen.image {
+        parts.push(Content::image(b64, mime));
+    }
+    Ok(CallToolResult::success(parts))
+}
+fn is_detailed(format: &Option<String>) -> bool {
+    matches!(format.as_deref(), Some("detailed") | Some("full"))
 }
 fn image_ok(text: String, b64: String, mime: String) -> Result<CallToolResult, McpError> {
     Ok(CallToolResult::success(vec![
@@ -71,13 +94,104 @@ fn image_ok(text: String, b64: String, mime: String) -> Result<CallToolResult, M
     ]))
 }
 fn guard() -> Result<(), McpError> {
-    if interrupt::is_interrupted() {
-        // Consume the interrupt: abort this action and signal the agent to stop,
-        // but don't permanently lock out future turns (no per-turn reset here).
-        interrupt::clear_interrupt();
-        return Err(mcp_err(interrupt::INTERRUPT_MSG));
+    interrupt::check().map_err(mcp_err)
+}
+
+/// Add an image-space `click` point to every match that has a screen `center`.
+fn with_click_points(matches: Option<&mut Value>) {
+    for m in matches.and_then(Value::as_array_mut).into_iter().flatten() {
+        let at = |k: &str| m["center"][k].as_i64().map(|v| v as i32);
+        if let (Some(x), Some(y)) = (at("x"), at("y")) {
+            let (x, y) = desktop::from_screen(x, y);
+            m["click"] = json!({ "x": x, "y": y });
+        }
     }
-    Ok(())
+}
+
+/// Drop what schema generators add but no client or model needs.
+fn slim_schema(v: &mut Value) {
+    match v {
+        Value::Object(m) => {
+            for noise in ["$schema", "format", "minimum"] {
+                m.remove(noise);
+            }
+            if m.get("title").is_some_and(Value::is_string) {
+                m.remove("title");
+            }
+            if m.get("default").is_some_and(Value::is_null) {
+                m.remove("default");
+            }
+            if let Some(Value::Array(types)) = m.get_mut("type") {
+                types.retain(|t| t != "null");
+                if types.len() == 1 {
+                    let only = types.remove(0);
+                    m.insert("type".into(), only);
+                }
+            }
+            m.values_mut().for_each(slim_schema);
+        }
+        Value::Array(a) => a.iter_mut().for_each(slim_schema),
+        _ => {}
+    }
+}
+
+const READ_ONLY: &[&str] = &[
+    "screen_info",
+    "take_screenshot",
+    "get_cursor_position",
+    "get_pixel_color",
+    "list_windows",
+    "list_apps",
+    "get_active_window",
+    "get_blocklist",
+    "get_system_info",
+    "get_clipboard",
+    "read_file",
+    "list_directory",
+    "wait",
+    "wait_for",
+    "wait_for_screen_change",
+    "ocr",
+    "find_text",
+    "zoom",
+    "list_key_names",
+    "list_processes",
+    "get_ui_tree",
+    "find_elements",
+    "get_focused_element",
+    "get_element_at_point",
+    "find_image_on_screen",
+];
+/// Changes only pointer, focus or window placement.
+const HARMLESS: &[&str] = &[
+    "observe",
+    "move_mouse",
+    "scroll",
+    "focus_window",
+    "window_state",
+    "move_resize_window",
+    "set_window_topmost",
+];
+
+/// The tool list as clients see it: compact schemas plus behaviour hints.
+fn tool_list(router: &ToolRouter<Cu>) -> Vec<Tool> {
+    let mut tools = router.list_all();
+    for t in &mut tools {
+        let mut schema = Value::Object((*t.input_schema).clone());
+        slim_schema(&mut schema);
+        if let Value::Object(m) = schema {
+            t.input_schema = Arc::new(m);
+        }
+        let name = t.name.as_ref();
+        t.annotations = if READ_ONLY.contains(&name) {
+            Some(ToolAnnotations::new().read_only(true))
+        } else if HARMLESS.contains(&name) {
+            Some(ToolAnnotations::new().destructive(false))
+        } else {
+            None
+        };
+    }
+    tools
 }
 
 // ---- parameter structs -----------------------------------------------------
@@ -330,7 +444,9 @@ struct ScreenshotParams {
     grid: Option<bool>,
     #[schemars(description = "Draw the mouse cursor position.")]
     show_cursor: Option<bool>,
-    #[schemars(description = "Longest-edge cap in px (default 1568; 0 = native).")]
+    #[schemars(
+        description = "Longest image edge in px. Default fits common vision models; 0 = native."
+    )]
     #[serde(default, deserialize_with = "flex::de_u32_opt")]
     max_dimension: Option<u32>,
     #[schemars(description = "'jpeg' (default) or 'png'.")]
@@ -524,13 +640,33 @@ struct ObserveParams {
     include_text: Option<bool>,
     #[schemars(description = "Draw numbered Set-of-Marks on the screenshot (default true).")]
     marks: Option<bool>,
-    #[schemars(description = "'concise' (default) or 'detailed' (adds automation ids).")]
+    #[schemars(
+        description = "'concise' (default) or 'detailed' (adds automation ids and containers)."
+    )]
     response_format: Option<String>,
+    #[schemars(description = "Return only what differs from your last look at this window.")]
+    changes_only: Option<bool>,
+    #[schemars(description = "Include the screenshot (default true).")]
+    image: Option<bool>,
+    #[schemars(description = "Bring the window to the front first (default true).")]
+    activate: Option<bool>,
+    #[schemars(
+        description = "Also list controls that are scrolled out of view (slow on long lists)."
+    )]
+    include_offscreen: Option<bool>,
+    #[schemars(description = "Max controls listed (default 400).")]
+    #[serde(default, deserialize_with = "flex::de_usize_opt")]
+    max_elements: Option<usize>,
+    #[schemars(
+        description = "Longest image edge in px. Default fits common vision models; 0 = native."
+    )]
+    #[serde(default, deserialize_with = "flex::de_u32_opt")]
+    max_dimension: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 struct ElementClickParams {
-    #[schemars(description = "Element index from the latest observe of this window.")]
+    #[schemars(description = "Element index from observe, act, get_ui_tree or find_elements.")]
     #[serde(deserialize_with = "flex::de_usize")]
     element_index: usize,
     button: Option<String>,
@@ -566,7 +702,7 @@ struct OcrParams {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 struct FindTextParams {
-    #[schemars(description = "Substring to find (case-insensitive).")]
+    #[schemars(description = "Word or phrase to find (case-insensitive).")]
     text: String,
     #[serde(default, deserialize_with = "flex::de_vec_i32_opt")]
     region: Option<Vec<i32>>,
@@ -682,8 +818,199 @@ struct UiTreeParams {
     #[schemars(description = "Window handle to dump. Omit for the whole desktop.")]
     #[serde(default, deserialize_with = "flex::de_i64_opt")]
     window_handle: Option<i64>,
-    #[schemars(description = "'concise' (default) or 'detailed' (adds automation ids).")]
+    #[schemars(
+        description = "'concise' (default) or 'detailed' (adds automation ids and containers)."
+    )]
     response_format: Option<String>,
+    #[schemars(description = "Return only what differs from your last look at this window.")]
+    changes_only: Option<bool>,
+    #[schemars(
+        description = "Also list controls that are scrolled out of view (slow on long lists)."
+    )]
+    include_offscreen: Option<bool>,
+    #[schemars(description = "Max controls listed (default 400).")]
+    #[serde(default, deserialize_with = "flex::de_usize_opt")]
+    max_elements: Option<usize>,
+}
+
+/// Accept a list of steps, a single step, or either one sent as a JSON string.
+fn de_steps<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<StepParams>, D::Error> {
+    use serde::de::Error;
+    let mut v = Value::deserialize(d)?;
+    if let Value::String(s) = &v {
+        v = serde_json::from_str(s).map_err(D::Error::custom)?;
+    }
+    if v.is_object() {
+        v = Value::Array(vec![v]);
+    }
+    serde_json::from_value(v).map_err(D::Error::custom)
+}
+
+#[derive(Debug, Default, JsonSchema)]
+#[schemars(inline)]
+struct StepParams {
+    #[schemars(
+        description = "click|double_click|right_click|set_value|type|key|invoke|toggle|select|expand|collapse|scroll|wait_for|wait"
+    )]
+    r#do: String,
+    #[schemars(description = "Control [index].")]
+    index: Option<usize>,
+    #[schemars(description = "Or the control's name; waits until it appears.")]
+    name: Option<String>,
+    #[schemars(description = "Narrows name, e.g. Button.")]
+    control_type: Option<String>,
+    #[schemars(description = "Or an image-space point.")]
+    x: Option<i32>,
+    y: Option<i32>,
+    #[schemars(description = "For set_value, type; for wait_for: text of any control.")]
+    text: Option<String>,
+    #[schemars(description = "For key, e.g. 'ctrl+s'.")]
+    keys: Option<String>,
+    #[schemars(description = "Notches, positive = down.")]
+    scroll_y: Option<i32>,
+    scroll_x: Option<i32>,
+    #[schemars(description = "For wait_for: window title.")]
+    window_title: Option<String>,
+    #[schemars(description = "For wait_for: until it is gone.")]
+    gone: Option<bool>,
+    #[schemars(
+        description = "For wait; or the longest wait for the control (3) or condition (10)."
+    )]
+    seconds: Option<f64>,
+}
+impl<'de> Deserialize<'de> for StepParams {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let m = flex::object(d)?;
+        let point = ["x", "y"]
+            .iter()
+            .any(|k| m.get(*k).is_some_and(|v| !v.is_null()));
+        let at = if point {
+            Some(flex::coords::<D::Error>(&m, &["x", "y"])?)
+        } else {
+            None
+        };
+        let any = |keys: &[&str]| keys.iter().find_map(|k| flex::opt_string(&m, k));
+        let number = |k: &str| {
+            m.get(k)
+                .and_then(|v| v.as_f64().or_else(|| v.as_str()?.trim().parse().ok()))
+        };
+        let index = ["index", "element_index"]
+            .iter()
+            .find_map(|k| m.get(*k).and_then(flex::value_to_i64));
+        Ok(Self {
+            r#do: any(&["do", "action"]).ok_or_else(|| D::Error::custom("missing field `do`"))?,
+            index: index.map(|i| i.max(0) as usize),
+            name: any(&["name"]),
+            control_type: any(&["control_type"]),
+            x: at.as_ref().map(|c| c[0]),
+            y: at.as_ref().map(|c| c[1]),
+            text: any(&["text", "value"]),
+            keys: any(&["keys", "key"]),
+            scroll_y: flex::opt_i32(&m, "scroll_y"),
+            scroll_x: flex::opt_i32(&m, "scroll_x"),
+            window_title: any(&["window_title"]),
+            gone: m.get("gone").and_then(Value::as_bool),
+            seconds: number("seconds").or_else(|| number("timeout")),
+        })
+    }
+}
+
+fn lower(s: Option<String>) -> Option<String> {
+    s.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty())
+}
+
+impl StepParams {
+    fn into_step(self) -> Result<Step, String> {
+        let kind = self
+            .r#do
+            .trim()
+            .to_ascii_lowercase()
+            .replace([' ', '-'], "_");
+        let need =
+            |v: Option<String>, what: &str| v.ok_or_else(|| format!("{kind} needs `{what}`"));
+        let click = |button: &str, clicks| Do::Click {
+            button: button.into(),
+            clicks,
+        };
+        let mut patience = 3.0;
+        let act = match kind.as_str() {
+            "click" | "left_click" => click("left", 1),
+            "double_click" => click("left", 2),
+            "right_click" => click("right", 1),
+            "middle_click" => click("middle", 1),
+            "set_value" | "set" | "fill" => Do::SetValue(need(self.text.clone(), "text")?),
+            "type" | "type_text" => Do::Type(need(self.text.clone(), "text")?),
+            "key" | "press" | "press_key" | "hotkey" => {
+                Do::Keys(need(self.keys.clone().or(self.text.clone()), "keys")?)
+            }
+            "invoke" | "toggle" | "select" | "expand" | "collapse" => Do::Invoke(kind.clone()),
+            "scroll" => Do::Scroll {
+                dx: self.scroll_x.unwrap_or(0),
+                dy: self.scroll_y.unwrap_or(0),
+            },
+            "wait" => Do::Wait(self.seconds.unwrap_or(1.0)),
+            "wait_for" => {
+                patience = 10.0;
+                Do::WaitFor(Condition {
+                    text: lower(self.text.clone().or(self.name.clone())),
+                    control_type: lower(self.control_type.clone()),
+                    window_title: lower(self.window_title.clone()),
+                    gone: self.gone.unwrap_or(false),
+                    ocr: false,
+                })
+            }
+            _ => return Err(format!("unknown step `{}`", self.r#do)),
+        };
+        let secs = self.seconds.filter(|s| s.is_finite()).unwrap_or(patience);
+        Ok(Step {
+            act,
+            aim: Aim {
+                index: self.index,
+                name: self.name,
+                control_type: self.control_type,
+                at: self.x.zip(self.y),
+            },
+            timeout: Duration::from_secs_f64(secs.clamp(0.0, 120.0)),
+        })
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ActParams {
+    #[schemars(
+        description = "Window to act in. Omit for the window of the first index, or the foreground window."
+    )]
+    #[serde(default, deserialize_with = "flex::de_i64_opt")]
+    window_handle: Option<i64>,
+    #[schemars(description = "Run in order; the first failure stops the rest.")]
+    #[serde(deserialize_with = "de_steps")]
+    steps: Vec<StepParams>,
+    #[schemars(description = "Look returned afterwards: 'changes' (default), 'full' or 'none'.")]
+    observe: Option<String>,
+    #[schemars(description = "Add a screenshot (default false).")]
+    image: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct WaitForParams {
+    #[schemars(
+        description = "Text in the name or value of any visible control (case-insensitive)."
+    )]
+    text: Option<String>,
+    #[schemars(description = "Control type, e.g. Button. Alone or with text.")]
+    control_type: Option<String>,
+    #[schemars(description = "Or part of a window title, in any app.")]
+    window_title: Option<String>,
+    #[schemars(description = "Wait until it is gone instead (default false).")]
+    gone: Option<bool>,
+    #[schemars(description = "Also read the window's pixels, for apps that draw their own text.")]
+    ocr: Option<bool>,
+    #[schemars(description = "Window to watch. Omit for the foreground window.")]
+    #[serde(default, deserialize_with = "flex::de_i64_opt")]
+    window_handle: Option<i64>,
+    #[schemars(description = "Max seconds (default 10, max 120).")]
+    timeout: Option<f64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -697,6 +1024,10 @@ struct FindElementsParams {
     #[schemars(description = "Max matches (default 30).")]
     #[serde(default, deserialize_with = "flex::de_usize_opt")]
     max_results: Option<usize>,
+    #[schemars(
+        description = "Search scrolled-away controls too. Done anyway when nothing visible matches."
+    )]
+    include_offscreen: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -749,10 +1080,14 @@ struct WaitChangeParams {
 #[tool_router]
 impl Cu {
     fn new() -> Self {
+        let blocklist = Arc::new(blocklist::Blocklist::load());
+        blocklist::install(blocklist.clone());
+        let tool_router = Self::tool_router();
         Self {
             worker: Worker::new(),
-            tool_router: Self::tool_router(),
-            blocklist: Arc::new(blocklist::Blocklist::load()),
+            tools: Arc::new(tool_list(&tool_router)),
+            tool_router: Arc::new(tool_router),
+            blocklist,
         }
     }
 
@@ -763,16 +1098,45 @@ impl Cu {
         R: Send + 'static,
         F: FnOnce() -> R + Send + 'static,
     {
-        let bl = self.blocklist.clone();
+        self.job(move || {
+            blocklist::allow(winutil::hwnd_from_id(handle))?;
+            Ok(f())
+        })
+        .await
+    }
+
+    /// Run a fallible closure on the automation thread.
+    async fn job<R, F>(&self, f: F) -> Result<R, McpError>
+    where
+        R: Send + 'static,
+        F: FnOnce() -> Result<R, String> + Send + 'static,
+    {
+        self.job_for(worker::DEFAULT_LIMIT, f).await
+    }
+
+    async fn job_for<R, F>(&self, limit: Duration, f: F) -> Result<R, McpError>
+    where
+        R: Send + 'static,
+        F: FnOnce() -> Result<R, String> + Send + 'static,
+    {
         self.worker
-            .run(move || {
-                let hwnd = winutil::hwnd_from_id(handle);
-                if !bl.is_empty() && bl.is_blocked(&winutil::window_info(hwnd)) {
-                    return Err(blocked_err());
-                }
-                Ok(f())
-            })
+            .run_for(limit, f)
             .await
+            .and_then(|r| r)
+            .map_err(mcp_err)
+    }
+
+    /// Capture a region (or the whole desktop) with blocked windows redacted.
+    fn capture_redacted(
+        region: Option<(i32, i32, i32, i32)>,
+        bl: &blocklist::Blocklist,
+    ) -> Result<capture::Bitmap, String> {
+        let mut bm = match region {
+            Some((x, y, w, h)) => desktop::capture_region(x, y, w, h)?,
+            None => desktop::capture_virtual()?,
+        };
+        redact::apply_to_bitmap(&mut bm, bl)?;
+        Ok(bm)
     }
 
     fn region_of(region: &Option<Vec<i32>>) -> Option<(i32, i32, i32, i32)> {
@@ -787,7 +1151,11 @@ impl Cu {
 
     #[tool(description = "List monitor layout and the virtual-desktop bounds.")]
     async fn screen_info(&self) -> Result<CallToolResult, McpError> {
-        let v = self.worker.run(desktop::list_monitors).await;
+        let v = self
+            .worker
+            .run(desktop::list_monitors)
+            .await
+            .map_err(mcp_err)?;
         json_ok(&v)
     }
 
@@ -806,13 +1174,13 @@ Optionally target a monitor, an absolute region, the whole virtual desktop, a co
         let full_virtual = p.full_virtual.unwrap_or(false);
         let grid = p.grid.unwrap_or(false);
         let show_cursor = p.show_cursor.unwrap_or(false);
-        let max_dim = p.max_dimension.unwrap_or(SCREENSHOT_MAX_DIM);
+        let max_dim = p.max_dimension;
         let fmt = p.image_format.unwrap_or_else(|| "jpeg".into());
 
         let bl = self.blocklist.clone();
         let out = self
             .worker
-            .run(move || -> Result<(String, String, String), String> {
+            .try_run(move || -> Result<(String, String, String), String> {
                 let mut bm = if let Some((x, y, w, h)) = region {
                     desktop::capture_region(x, y, w, h)?
                 } else if full_virtual {
@@ -821,8 +1189,7 @@ Optionally target a monitor, an absolute region, the whole virtual desktop, a co
                     desktop::capture_monitor(monitor)?
                 };
                 redact::apply_to_bitmap(&mut bm, &bl)?;
-                let img = desktop::bitmap_to_image(&bm).ok_or("failed to wrap pixels")?;
-                let (mut img, scale) = desktop::scale_to(img, max_dim);
+                let (mut img, scale) = agent::shrink(&bm, max_dim)?;
                 if grid {
                     desktop::annotate_grid(&mut img, 100);
                 }
@@ -833,7 +1200,7 @@ Optionally target a monitor, an absolute region, the whole virtual desktop, a co
                     desktop::annotate_cursor(&mut img, ix, iy);
                 }
                 desktop::set_view(bm.origin_x, bm.origin_y, scale);
-                let (b64, mime) = desktop::encode(&img, &fmt, JPEG_QUALITY)?;
+                let (b64, mime) = desktop::encode(&img, &fmt, agent::JPEG_QUALITY)?;
                 let meta = json!({
                     "image_width": img.width(),
                     "image_height": img.height(),
@@ -852,7 +1219,11 @@ Optionally target a monitor, an absolute region, the whole virtual desktop, a co
 
     #[tool(description = "Return the current mouse cursor position in physical screen pixels.")]
     async fn get_cursor_position(&self) -> Result<CallToolResult, McpError> {
-        let (x, y) = self.worker.run(desktop::cursor_pos).await;
+        let (x, y) = self
+            .worker
+            .run(desktop::cursor_pos)
+            .await
+            .map_err(mcp_err)?;
         json_ok(&json!({ "x": x, "y": y }))
     }
 
@@ -864,18 +1235,18 @@ Optionally target a monitor, an absolute region, the whole virtual desktop, a co
         Parameters(p): Parameters<PointParams>,
     ) -> Result<CallToolResult, McpError> {
         let (sx, sy) = desktop::to_screen(p.x, p.y);
+        let bl = self.blocklist.clone();
         let v = self
-            .worker
-            .run(move || -> Result<Value, String> {
-                let bm = desktop::capture_region(sx, sy, 1, 1)?;
+            .job(move || {
+                agent::allow_point(sx, sy)?;
+                let bm = Self::capture_redacted(Some((sx, sy, 1, 1)), &bl)?;
                 let (r, g, b) = (bm.rgba[0], bm.rgba[1], bm.rgba[2]);
                 Ok(json!({
                     "x": sx, "y": sy, "rgb": [r, g, b],
-                    "hex": format!("#{:02x}{:02x}{:02x}", r, g, b)
+                    "hex": format!("#{r:02x}{g:02x}{b:02x}")
                 }))
             })
-            .await
-            .map_err(mcp_err)?;
+            .await?;
         json_ok(&v)
     }
 
@@ -886,13 +1257,12 @@ Optionally target a monitor, an absolute region, the whole virtual desktop, a co
     ) -> Result<CallToolResult, McpError> {
         guard()?;
         let (sx, sy) = desktop::to_screen(p.x, p.y);
-        self.worker.run(move || input::move_smooth(sx, sy)).await;
+        self.job(move || agent::move_to(sx, sy)).await?;
         text_ok(format!("Moved cursor to image ({},{}).", p.x, p.y))
     }
 
     #[tool(
-        description = "Click at image-space (x, y). button=left|right|middle, clicks=1|2|3. \
-Coordinates come from the most recent screenshot/observe."
+        description = "Click at image-space (x, y) of the latest screenshot. button=left|right|middle, clicks=1|2|3."
     )]
     async fn click(
         &self,
@@ -902,15 +1272,13 @@ Coordinates come from the most recent screenshot/observe."
         let (sx, sy) = desktop::to_screen(p.x, p.y);
         let button = p.button.unwrap_or_else(|| "left".into());
         let clicks = p.clicks.unwrap_or(1).max(1);
-        self.worker
-            .run(move || input::click(sx, sy, &button, clicks))
-            .await;
+        self.job(move || agent::click_at(sx, sy, &button, clicks))
+            .await?;
         text_ok(format!("Clicked at image ({},{}).", p.x, p.y))
     }
 
     #[tool(
-        description = "Press the mouse at the start point, drag to the end point, and release. \
-Image-space coordinates. Use for sliders, selections, drag-and-drop."
+        description = "Press at the start point, drag to the end point, release (image-space). For sliders, selections, drag-and-drop."
     )]
     async fn drag(
         &self,
@@ -920,9 +1288,7 @@ Image-space coordinates. Use for sliders, selections, drag-and-drop."
         let from = desktop::to_screen(p.start_x, p.start_y);
         let to = desktop::to_screen(p.end_x, p.end_y);
         let button = p.button.unwrap_or_else(|| "left".into());
-        self.worker
-            .run(move || input::drag(from, to, &button))
-            .await;
+        self.job(move || agent::drag(from, to, &button)).await?;
         text_ok(format!(
             "Dragged from ({},{}) to ({},{}).",
             p.start_x, p.start_y, p.end_x, p.end_y
@@ -940,11 +1306,8 @@ Image-space coordinates. Use for sliders, selections, drag-and-drop."
         let (sx, sy) = desktop::to_screen(p.x, p.y);
         let dx = p.scroll_x.unwrap_or(0);
         let dy = p.scroll_y.unwrap_or(0);
-        self.worker.run(move || input::scroll(sx, sy, dx, dy)).await;
-        text_ok(format!(
-            "Scrolled ({},{}) at image ({},{}).",
-            dx, dy, p.x, p.y
-        ))
+        self.job(move || agent::scroll(sx, sy, dx, dy)).await?;
+        text_ok(format!("Scrolled ({dx},{dy}) at image ({},{}).", p.x, p.y))
     }
 
     #[tool(
@@ -955,12 +1318,11 @@ Image-space coordinates. Use for sliders, selections, drag-and-drop."
         Parameters(p): Parameters<TypeTextParams>,
     ) -> Result<CallToolResult, McpError> {
         guard()?;
-        let text = p.text.clone();
         let delay = p.per_key_delay_ms.unwrap_or(0);
-        let n = text.chars().count();
-        self.worker
-            .run(move || input::type_text_paced(&text, delay))
-            .await;
+        let n = p.text.chars().count();
+        let limit = input::type_text_limit(&p.text, delay);
+        self.job_for(limit, move || agent::type_text(&p.text, delay))
+            .await?;
         text_ok(format!("Typed {n} characters."))
     }
 
@@ -973,10 +1335,7 @@ Image-space coordinates. Use for sliders, selections, drag-and-drop."
     ) -> Result<CallToolResult, McpError> {
         guard()?;
         let keys = p.keys.clone();
-        self.worker
-            .run(move || input::press_chord(&keys))
-            .await
-            .map_err(mcp_err)?;
+        self.job(move || agent::press(&keys)).await?;
         text_ok(format!("Pressed {}.", p.keys))
     }
 
@@ -994,7 +1353,8 @@ Image-space coordinates. Use for sliders, selections, drag-and-drop."
                     .map(winutil::to_window)
                     .collect::<Vec<_>>()
             })
-            .await;
+            .await
+            .map_err(mcp_err)?;
         json_ok(&json!({ "count": wins.len(), "windows": wins }))
     }
 
@@ -1023,7 +1383,8 @@ Image-space coordinates. Use for sliders, selections, drag-and-drop."
                 }
                 apps
             })
-            .await;
+            .await
+            .map_err(mcp_err)?;
         json_ok(&json!({ "count": apps.len(), "apps": apps }))
     }
 
@@ -1032,7 +1393,7 @@ Image-space coordinates. Use for sliders, selections, drag-and-drop."
         let bl = self.blocklist.clone();
         let v = self
             .worker
-            .run(move || -> Result<Value, String> {
+            .try_run(move || -> Result<Value, String> {
                 let hwnd = winutil::foreground_window().ok_or("no foreground window")?;
                 if !bl.is_empty() && bl.is_blocked(&winutil::window_info(hwnd)) {
                     return Ok(Value::Null);
@@ -1177,7 +1538,7 @@ Image-space coordinates. Use for sliders, selections, drag-and-drop."
             }
         }
         self.worker
-            .run(move || winutil::launch_app(&app))
+            .try_run(move || winutil::launch_app(&app))
             .await
             .map_err(mcp_err)?;
         text_ok(format!("Launched {}.", p.app))
@@ -1267,220 +1628,196 @@ Image-space coordinates. Use for sliders, selections, drag-and-drop."
         json_ok(&v)
     }
 
-    #[tool(description = "Pause for a number of seconds (max 60) to let the UI settle.")]
+    #[tool(
+        description = "Pause for a number of seconds (max 60). Prefer wait_for, which ends as soon as the UI is ready."
+    )]
     async fn wait(
         &self,
         Parameters(p): Parameters<WaitParams>,
     ) -> Result<CallToolResult, McpError> {
-        let secs = p.seconds.clamp(0.0, 60.0);
-        tokio::time::sleep(std::time::Duration::from_secs_f64(secs)).await;
+        guard()?;
+        let secs = if p.seconds.is_finite() {
+            p.seconds.clamp(0.0, 60.0)
+        } else {
+            0.0
+        };
+        let end = std::time::Instant::now() + Duration::from_secs_f64(secs);
+        while let Some(left) = end.checked_duration_since(std::time::Instant::now()) {
+            tokio::time::sleep(left.min(Duration::from_millis(50))).await;
+            guard()?;
+        }
         text_ok(format!("Waited {secs:.2}s."))
     }
 
     #[tool(
-        description = "Primary tool: capture a window AND its indexed accessibility tree in one call. \
-Returns a Set-of-Marks screenshot (numbered boxes) plus a compact tree where each control has an \
-[index], center, and supported actions in {braces}. Then act by index with click_element / \
-set_element_value / invoke_element. Omit window_handle to use the foreground window."
+        description = "Do several actions in one call, then return what changed once the window has settled. \
+Steps address controls by index or by name (names wait until the control appears, so a menu or dialog \
+opened by one step can be used by the next). The first failure stops the rest. Example: \
+[{\"do\":\"set_value\",\"name\":\"User name\",\"text\":\"ann\"},{\"do\":\"click\",\"name\":\"Save\"},{\"do\":\"wait_for\",\"text\":\"Saved\"}]"
+    )]
+    async fn act(&self, Parameters(p): Parameters<ActParams>) -> Result<CallToolResult, McpError> {
+        guard()?;
+        if p.steps.is_empty() || p.steps.len() > 50 {
+            return Err(mcp_err("act needs 1 to 50 steps"));
+        }
+        let steps = p
+            .steps
+            .into_iter()
+            .enumerate()
+            .map(|(i, s)| {
+                s.into_step()
+                    .map_err(|e| format!("step {}: {e}; nothing was done", i + 1))
+            })
+            .collect::<Result<Vec<Step>, String>>()
+            .map_err(mcp_err)?;
+        let image = p.image.unwrap_or(false);
+        let look = match p.observe.as_deref().unwrap_or("changes") {
+            "none" if !image => None,
+            mode => Some(Look {
+                image,
+                activate: false,
+                tree: mode != "none",
+                changes_only: mode == "changes",
+                ..Default::default()
+            }),
+        };
+        let limit = steps.iter().fold(Duration::from_secs(30), |sum, s| {
+            sum + s.timeout
+                + match &s.act {
+                    Do::Type(t) => input::type_text_limit(t, 0),
+                    Do::Wait(secs) => Duration::from_secs_f64(secs.clamp(0.0, 60.0)),
+                    _ => Duration::from_secs(10),
+                }
+        });
+        let handle = p.window_handle;
+        let seen = self
+            .job_for(limit, move || agent::act(handle, &steps, look.as_ref()))
+            .await?;
+        seen_ok(seen)
+    }
+
+    #[tool(
+        description = "Wait until a control, text or window appears (or is gone), then return at once with its [index]. \
+With no condition: until the window stops changing. Returns met=false on timeout."
+    )]
+    async fn wait_for(
+        &self,
+        Parameters(p): Parameters<WaitForParams>,
+    ) -> Result<CallToolResult, McpError> {
+        guard()?;
+        let secs = p.timeout.filter(|t| t.is_finite()).unwrap_or(10.0);
+        let timeout = Duration::from_secs_f64(secs.clamp(0.0, 120.0));
+        let cond = Condition {
+            text: lower(p.text),
+            control_type: lower(p.control_type),
+            window_title: lower(p.window_title),
+            gone: p.gone.unwrap_or(false),
+            ocr: p.ocr.unwrap_or(false),
+        };
+        let handle = p.window_handle;
+        let w = self
+            .job_for(timeout + Duration::from_secs(30), move || {
+                agent::wait_for(&cond, handle, timeout)
+            })
+            .await?;
+        json_ok(&json!({
+            "met": w.met,
+            "elapsed_seconds": (w.elapsed.as_secs_f64() * 100.0).round() / 100.0,
+            "result": w.what,
+        }))
+    }
+
+    #[tool(
+        description = "Primary tool: see a window. Returns a screenshot with numbered boxes plus its visible controls, \
+one per line: [index] Type \"name\"=\"value\" states {unusual actions} @x,y. Act on an index with act, \
+click_element, set_element_value or invoke_element. Open menus and dialogs are included. Set changes_only=true \
+to repeat cheaply. Omit window_handle to use the foreground window."
     )]
     async fn observe(
         &self,
         Parameters(p): Parameters<ObserveParams>,
     ) -> Result<CallToolResult, McpError> {
         guard()?;
-        let include_text = p.include_text.unwrap_or(true);
-        let marks = p.marks.unwrap_or(true);
-        let detailed = matches!(
-            p.response_format.as_deref(),
-            Some("detailed") | Some("full")
-        );
+        let d = Look::default();
+        let look = Look {
+            tree: p.include_text.unwrap_or(true),
+            image: p.image.unwrap_or(true),
+            marks: p.marks.unwrap_or(true),
+            activate: p.activate.unwrap_or(true),
+            changes_only: p.changes_only.unwrap_or(false),
+            detailed: is_detailed(&p.response_format),
+            include_offscreen: p.include_offscreen.unwrap_or(false),
+            max_elements: p.max_elements.unwrap_or(d.max_elements),
+            max_dimension: p.max_dimension,
+        };
         let handle = p.window_handle;
-        let max_dim = SCREENSHOT_MAX_DIM;
-
-        let bl = self.blocklist.clone();
-        let out = self
-            .worker
-            .run(move || -> Result<(String, String, String), String> {
-                let hwnd = match handle {
-                    Some(h) => winutil::hwnd_from_id(h),
-                    None => winutil::foreground_window().ok_or("no foreground window")?,
-                };
-                if !winutil::is_window(hwnd) {
-                    return Err("window is not open".into());
-                }
-                if !bl.is_empty() && bl.is_blocked(&winutil::window_info(hwnd)) {
-                    return Err(
-                        "target application is blocked by the user's OpenControl blocklist".into(),
-                    );
-                }
-                winutil::activate(hwnd);
-
-                let mut tree_text = String::new();
-                let mut focused = String::new();
-                let mut extras = String::new();
-                if include_text {
-                    let tr = uia::build_window_tree(hwnd, MAX_ELEMENTS, MAX_DEPTH, detailed)?;
-                    tree_text = tr.tree;
-                    if let Some(f) = tr.focused_element {
-                        focused = f;
-                    }
-                    if let Some(t) = tr.selected_text {
-                        extras.push_str(&format!(
-                            "\nselected_text: {}",
-                            &t.chars().take(200).collect::<String>()
-                        ));
-                    }
-                    if let Some(d) = tr.document_text {
-                        extras.push_str(&format!(
-                            "\ndocument_text:\n{}",
-                            &d.chars().take(2000).collect::<String>()
-                        ));
-                    }
-                }
-
-                let bm = capture::capture_window(hwnd)?;
-                let img = desktop::bitmap_to_image(&bm).ok_or("failed to wrap pixels")?;
-                let (mut img, scale) = desktop::scale_to(img, max_dim);
-                if marks && include_text {
-                    let screen_marks = uia::registry_marks();
-                    let mapped: Vec<(i64, i32, i32, i32, i32)> = screen_marks
-                        .iter()
-                        .map(|(i, l, t, w, h)| {
-                            (
-                                *i,
-                                ((*l - bm.origin_x) as f64 * scale).round() as i32,
-                                ((*t - bm.origin_y) as f64 * scale).round() as i32,
-                                (*w as f64 * scale).round() as i32,
-                                (*h as f64 * scale).round() as i32,
-                            )
-                        })
-                        .collect();
-                    desktop::annotate_marks(&mut img, &mapped);
-                }
-                desktop::set_view(bm.origin_x, bm.origin_y, scale);
-                let (b64, mime) = desktop::encode(&img, "jpeg", JPEG_QUALITY)?;
-
-                let mut header = String::new();
-                if !focused.is_empty() {
-                    header.push_str(&format!("focused: {focused}\n"));
-                }
-                if !extras.is_empty() {
-                    header.push_str(&extras);
-                    header.push('\n');
-                }
-                if include_text {
-                    let n = tree_text
-                        .lines()
-                        .filter(|l| l.trim_start().starts_with('['))
-                        .count();
-                    header.push_str(&format!(
-                        "{n} elements. Act by index: click_element(element_index=N).\n{tree_text}"
-                    ));
-                }
-                Ok((header, b64, mime))
-            })
-            .await
-            .map_err(mcp_err)?;
-        image_ok(out.0, out.1, out.2)
+        let seen = self
+            .job(move || agent::observe(agent::target(handle)?, &look))
+            .await?;
+        seen_ok(seen)
     }
 
     #[tool(
-        description = "Click a control by its [index] from the latest observe (moves the real mouse to its center, or invokes it if off-screen)."
+        description = "Click a control by its [index] with the real mouse. Checks first that it still is the same control, \
+scrolls it into view, and refuses if it is disabled or gone."
     )]
     async fn click_element(
         &self,
         Parameters(p): Parameters<ElementClickParams>,
     ) -> Result<CallToolResult, McpError> {
         guard()?;
-        let idx = p.element_index;
         let button = p.button.unwrap_or_else(|| "left".into());
         let clicks = if p.double.unwrap_or(false) { 2 } else { 1 };
-        let msg = self
-            .worker
-            .run(move || -> Result<String, String> {
-                uia::focus_element(idx);
-                match uia::element_center(idx) {
-                    Ok((sx, sy)) => {
-                        input::click(sx, sy, &button, clicks);
-                        Ok(format!("Clicked element [{idx}] at ({sx},{sy})."))
-                    }
-                    Err(_) => {
-                        uia::invoke(idx)?;
-                        Ok(format!("Invoked element [{idx}] (no on-screen bounds)."))
-                    }
-                }
-            })
-            .await
-            .map_err(mcp_err)?;
-        text_ok(msg)
+        text_ok(
+            self.job(move || agent::click_element(p.element_index, &button, clicks))
+                .await?,
+        )
     }
 
     #[tool(
-        description = "Set the value of an editable control by [index] via the UI Automation ValuePattern (replaces content; faster than typing)."
+        description = "Replace the value of an editable control by [index] without mouse, keyboard or focus, and report what it holds afterwards. Faster than typing."
     )]
     async fn set_element_value(
         &self,
         Parameters(p): Parameters<SetValueParams>,
     ) -> Result<CallToolResult, McpError> {
         guard()?;
-        let idx = p.element_index;
-        let value = p.value.clone();
-        self.worker
-            .run(move || uia::set_value(idx, &value))
-            .await
-            .map_err(mcp_err)?;
-        text_ok(format!("Set element [{idx}]."))
+        text_ok(
+            self.job(move || uia::set_value(p.element_index, &p.value))
+                .await?,
+        )
     }
 
     #[tool(
-        description = "Invoke a control's action by [index] without the mouse: auto|invoke|toggle|expand|collapse|select|'scroll up'|'scroll down'|'scroll left'|'scroll right'."
+        description = "Use a control by [index] without the mouse: auto (default: its natural action), invoke, toggle, select, expand, collapse, scroll up|down|left|right, scroll into view, range N."
     )]
     async fn invoke_element(
         &self,
         Parameters(p): Parameters<InvokeParams>,
     ) -> Result<CallToolResult, McpError> {
         guard()?;
-        let idx = p.element_index;
         let action = p.action.unwrap_or_else(|| "auto".into());
-        let msg = self
-            .worker
-            .run(move || -> Result<String, String> {
-                let act = action.to_ascii_lowercase();
-                if (act == "auto" || act == "invoke") && uia::invoke(idx).is_ok() {
-                    return Ok(format!("Invoked element [{idx}]."));
-                }
-                uia::perform_secondary(idx, &action)?;
-                Ok(format!("Performed '{action}' on element [{idx}]."))
-            })
-            .await
-            .map_err(mcp_err)?;
-        text_ok(msg)
+        text_ok(
+            self.job(move || agent::invoke_element(p.element_index, &action))
+                .await?,
+        )
     }
 
     #[tool(
-        description = "Read on-screen text with built-in Windows OCR (no install). Returns text plus per-word boxes in absolute screen pixels. Omit region for the whole desktop."
+        description = "Read on-screen text with built-in Windows OCR. Returns the text plus per-word boxes in absolute screen pixels. Give a region when you can. To click text, use find_text."
     )]
     async fn ocr(&self, Parameters(p): Parameters<OcrParams>) -> Result<CallToolResult, McpError> {
         guard()?;
         let region = Self::region_of(&p.region);
         let bl = self.blocklist.clone();
         let v = self
-            .worker
-            .run(move || -> Result<Value, String> {
-                let mut bm = match region {
-                    Some((x, y, w, h)) => desktop::capture_region(x, y, w, h)?,
-                    None => desktop::capture_virtual()?,
-                };
-                redact::apply_to_bitmap(&mut bm, &bl)?;
-                ocr::recognize_bitmap(bm)
-            })
-            .await
-            .map_err(mcp_err)?;
+            .job(move || ocr::recognize_bitmap(Self::capture_redacted(region, &bl)?))
+            .await?;
         json_ok(&v)
     }
 
     #[tool(
-        description = "Find on-screen text via OCR and return matching words with clickable centers (absolute screen pixels)."
+        description = "Find a word or phrase on screen via OCR. Each match has 'click' (pass to click) and 'center' (absolute screen pixels)."
     )]
     async fn find_text(
         &self,
@@ -1490,34 +1827,13 @@ set_element_value / invoke_element. Omit window_handle to use the foreground win
         let region = Self::region_of(&p.region);
         let needle = p.text.to_lowercase();
         let bl = self.blocklist.clone();
-        let v = self
-            .worker
-            .run(move || -> Result<Value, String> {
-                let mut bm = match region {
-                    Some((x, y, w, h)) => desktop::capture_region(x, y, w, h)?,
-                    None => desktop::capture_virtual()?,
-                };
-                redact::apply_to_bitmap(&mut bm, &bl)?;
-                let result = ocr::recognize_bitmap(bm)?;
-                let empty = vec![];
-                let words = result
-                    .get("words")
-                    .and_then(|w| w.as_array())
-                    .unwrap_or(&empty);
-                let matches: Vec<Value> = words
-                    .iter()
-                    .filter(|w| {
-                        w.get("text")
-                            .and_then(|t| t.as_str())
-                            .map(|t| t.to_lowercase().contains(&needle))
-                            .unwrap_or(false)
-                    })
-                    .cloned()
-                    .collect();
-                Ok(json!({ "query": needle, "matches": matches }))
+        let mut v = self
+            .job(move || {
+                let words = ocr::recognize_bitmap(Self::capture_redacted(region, &bl)?)?;
+                Ok(json!({ "query": needle, "matches": ocr::find_phrase(&words, &needle) }))
             })
-            .await
-            .map_err(mcp_err)?;
+            .await?;
+        with_click_points(v.get_mut("matches"));
         json_ok(&v)
     }
 
@@ -1535,7 +1851,7 @@ set_element_value / invoke_element. Omit window_handle to use the foreground win
         let bl = self.blocklist.clone();
         let out = self
             .worker
-            .run(move || -> Result<(String, String, String), String> {
+            .try_run(move || -> Result<(String, String, String), String> {
                 let mut bm = desktop::capture_region(sx1, sy1, w, h)?;
                 redact::apply_to_bitmap(&mut bm, &bl)?;
                 let img = desktop::bitmap_to_image(&bm).ok_or("failed to wrap pixels")?;
@@ -1557,9 +1873,7 @@ set_element_value / invoke_element. Omit window_handle to use the foreground win
     ) -> Result<CallToolResult, McpError> {
         guard()?;
         let (sx, sy) = desktop::to_screen(p.x, p.y);
-        self.worker
-            .run(move || input::click(sx, sy, "left", 2))
-            .await;
+        self.job(move || agent::click_at(sx, sy, "left", 2)).await?;
         text_ok(format!("Double-clicked at image ({},{}).", p.x, p.y))
     }
 
@@ -1570,14 +1884,13 @@ set_element_value / invoke_element. Omit window_handle to use the foreground win
     ) -> Result<CallToolResult, McpError> {
         guard()?;
         let (sx, sy) = desktop::to_screen(p.x, p.y);
-        self.worker
-            .run(move || input::click(sx, sy, "right", 1))
-            .await;
+        self.job(move || agent::click_at(sx, sy, "right", 1))
+            .await?;
         text_ok(format!("Right-clicked at image ({},{}).", p.x, p.y))
     }
 
     #[tool(
-        description = "Fine-grained mouse button control: action=down|up, optionally moving to image-space (x, y) first. Compose custom press-hold-release sequences."
+        description = "Press or release a mouse button on its own: action=down|up, optionally moving to image-space (x, y) first."
     )]
     async fn mouse_button(
         &self,
@@ -1585,75 +1898,48 @@ set_element_value / invoke_element. Omit window_handle to use the foreground win
     ) -> Result<CallToolResult, McpError> {
         guard()?;
         let button = p.button.unwrap_or_else(|| "left".into());
-        let at = match (p.x, p.y) {
-            (Some(x), Some(y)) => Some(desktop::to_screen(x, y)),
-            _ => None,
-        };
-        let action = p.action.clone();
-        let button_msg = button.clone();
-        self.worker
-            .run(move || input::mouse_button(&action, &button, at))
-            .await
-            .map_err(mcp_err)?;
-        text_ok(format!("Mouse {} {}.", p.action, button_msg))
+        let done = format!("Mouse {} {button}.", p.action);
+        let at = p.x.zip(p.y).map(|(x, y)| desktop::to_screen(x, y));
+        self.job(move || agent::mouse_button(&p.action, &button, at))
+            .await?;
+        text_ok(done)
     }
 
-    #[tool(
-        description = "Press a '+'-separated key chord (alias of press_key) using keysym names, e.g. 'Control_L+s'."
-    )]
+    #[tool(description = "Alias of press_key.")]
     async fn hotkey(
         &self,
         Parameters(p): Parameters<PressKeyParams>,
     ) -> Result<CallToolResult, McpError> {
         guard()?;
         let keys = p.keys.clone();
-        self.worker
-            .run(move || input::press_chord(&keys))
-            .await
-            .map_err(mcp_err)?;
+        self.job(move || agent::press(&keys)).await?;
         text_ok(format!("Pressed {}.", p.keys))
     }
 
     #[tool(
-        description = "Press a sequence of key chords in order (e.g. ['alt+f','s'] for an Alt-F menu then S)."
+        description = "Press key chords in order (e.g. ['alt+f','s'] for the File menu, then S)."
     )]
     async fn key_combo_sequence(
         &self,
         Parameters(p): Parameters<KeySequenceParams>,
     ) -> Result<CallToolResult, McpError> {
         guard()?;
-        let chords = p.chords.clone();
-        self.worker
-            .run(move || -> Result<(), String> {
-                for c in &chords {
-                    input::press_chord(c)?;
-                }
-                Ok(())
-            })
-            .await
-            .map_err(mcp_err)?;
-        text_ok(format!("Pressed {} chord(s).", p.chords.len()))
+        let n = p.chords.len();
+        self.job(move || p.chords.iter().try_for_each(|c| agent::press(c)))
+            .await?;
+        text_ok(format!("Pressed {n} chord(s)."))
     }
 
-    #[tool(
-        description = "Hold a set of keys down for a number of seconds, then release (e.g. hold shift while another action runs)."
-    )]
+    #[tool(description = "Hold a set of keys down for a number of seconds (max 30), then release.")]
     async fn hold_key(
         &self,
         Parameters(p): Parameters<HoldKeyParams>,
     ) -> Result<CallToolResult, McpError> {
         guard()?;
-        let keys = p.keys.clone();
         let secs = p.seconds;
-        self.worker
-            .run(move || input::hold_keys(&keys, secs))
-            .await
-            .map_err(mcp_err)?;
-        text_ok(format!(
-            "Held {} key(s) for {:.2}s.",
-            p.keys.len(),
-            p.seconds
-        ))
+        let n = p.keys.len();
+        self.job(move || agent::hold(&p.keys, secs)).await?;
+        text_ok(format!("Held {n} key(s) for {secs:.2}s."))
     }
 
     #[tool(
@@ -1728,80 +2014,57 @@ set_element_value / invoke_element. Omit window_handle to use the foreground win
     }
 
     #[tool(
-        description = "Dump an indexed accessibility tree as text (no screenshot) for a window, or the whole desktop if window_handle is omitted. Cheaper than observe when you only need the tree."
+        description = "The control list of observe without a screenshot and without bringing the window forward: the cheapest look. Omit window_handle for the whole desktop."
     )]
     async fn get_ui_tree(
         &self,
         Parameters(p): Parameters<UiTreeParams>,
     ) -> Result<CallToolResult, McpError> {
         guard()?;
-        let scope = p.window_handle;
-        let detailed = matches!(
-            p.response_format.as_deref(),
-            Some("detailed") | Some("full")
-        );
         // The whole-desktop tree would expose blocked windows; require a specific
         // window (still checked below) whenever a blocklist is active.
-        if scope.is_none() && !self.blocklist.is_empty() {
+        if p.window_handle.is_none() && !self.blocklist.is_empty() {
             return Err(mcp_err(
                 "a blocklist is active: pass window_handle to get_ui_tree (desktop-wide trees are \
                  disabled to avoid exposing blocked apps)",
             ));
         }
-        let bl = self.blocklist.clone();
-        let tree = self
-            .worker
-            .run(move || -> Result<String, String> {
-                if let Some(h) = scope {
-                    if !bl.is_empty()
-                        && bl.is_blocked(&winutil::window_info(winutil::hwnd_from_id(h)))
-                    {
-                        return Err(
-                            "target application is blocked by the user's OpenControl blocklist"
-                                .into(),
-                        );
-                    }
-                }
-                uia::get_ui_tree(scope, MAX_ELEMENTS, MAX_DEPTH, detailed).map(|t| t.tree)
+        let look = Look {
+            image: false,
+            activate: false,
+            changes_only: p.changes_only.unwrap_or(false),
+            detailed: is_detailed(&p.response_format),
+            include_offscreen: p.include_offscreen.unwrap_or(false),
+            max_elements: p.max_elements.unwrap_or(agent::MAX_ELEMENTS),
+            ..Default::default()
+        };
+        let handle = p.window_handle;
+        let text = self
+            .job(move || match handle {
+                Some(_) => agent::observe(agent::target(handle)?, &look).map(|s| s.text),
+                None => agent::desktop_tree(&look),
             })
-            .await
-            .map_err(mcp_err)?;
-        text_ok(tree)
+            .await?;
+        text_ok(text)
     }
 
     #[tool(
-        description = "Search a window's accessibility tree for controls matching a name and/or control_type substring. Returns matches with a usable [index] for click_element."
+        description = "Find controls in a window by name and/or control_type substring, best match first. Returns each [index], its bounds and 'click' point."
     )]
     async fn find_elements(
         &self,
         Parameters(p): Parameters<FindElementsParams>,
     ) -> Result<CallToolResult, McpError> {
         guard()?;
-        let name = p.name.clone();
-        let ct = p.control_type.clone();
+        let q = uia::Query::new(p.name.as_deref(), p.control_type.as_deref());
         let max = p.max_results.unwrap_or(30);
-        let handle = p.window_handle;
-        let bl = self.blocklist.clone();
-        let v = self
-            .worker
-            .run(move || -> Result<Value, String> {
-                let hwnd = winutil::hwnd_from_id(handle);
-                if !bl.is_empty() && bl.is_blocked(&winutil::window_info(hwnd)) {
-                    return Err(
-                        "target application is blocked by the user's OpenControl blocklist".into(),
-                    );
-                }
-                uia::find_elements(
-                    hwnd,
-                    name.as_deref(),
-                    ct.as_deref(),
-                    max,
-                    MAX_ELEMENTS,
-                    MAX_DEPTH,
-                )
+        let everywhere = p.include_offscreen.unwrap_or(false);
+        let mut v = self
+            .job(move || {
+                uia::find_elements(agent::target(Some(p.window_handle))?, &q, max, everywhere)
             })
-            .await
-            .map_err(mcp_err)?;
+            .await?;
+        with_click_points(v.get_mut("elements"));
         json_ok(&v)
     }
 
@@ -1809,23 +2072,12 @@ set_element_value / invoke_element. Omit window_handle to use the foreground win
         description = "Return the control that currently has keyboard focus (role, name, automation id, center)."
     )]
     async fn get_focused_element(&self) -> Result<CallToolResult, McpError> {
-        let bl = self.blocklist.clone();
         let v = self
-            .worker
-            .run(move || -> Result<Value, String> {
-                if !bl.is_empty() {
-                    if let Some(hwnd) = winutil::foreground_window() {
-                        if bl.is_blocked(&winutil::window_info(hwnd)) {
-                            return Err("the focused application is blocked by the user's \
-                                        OpenControl blocklist"
-                                .into());
-                        }
-                    }
-                }
+            .job(|| {
+                winutil::foreground_window().map_or(Ok(()), blocklist::allow)?;
                 uia::focused_element()
             })
-            .await
-            .map_err(mcp_err)?;
+            .await?;
         json_ok(&v)
     }
 
@@ -1837,29 +2089,17 @@ set_element_value / invoke_element. Omit window_handle to use the foreground win
         Parameters(p): Parameters<PointParams>,
     ) -> Result<CallToolResult, McpError> {
         let (sx, sy) = desktop::to_screen(p.x, p.y);
-        let bl = self.blocklist.clone();
         let v = self
-            .worker
-            .run(move || -> Result<Value, String> {
-                if !bl.is_empty() {
-                    if let Some(root) = winutil::window_at_point(sx, sy) {
-                        if bl.is_blocked(&winutil::window_info(root)) {
-                            return Err(
-                                "target application is blocked by the user's OpenControl blocklist"
-                                    .into(),
-                            );
-                        }
-                    }
-                }
+            .job(move || {
+                agent::allow_point(sx, sy)?;
                 uia::element_at_point(sx, sy)
             })
-            .await
-            .map_err(mcp_err)?;
+            .await?;
         json_ok(&v)
     }
 
     #[tool(
-        description = "Locate a template image on screen via normalized cross-correlation. Returns matches with clickable centers (absolute screen pixels). Bound 'region' for speed."
+        description = "Locate a template image on screen. Each match has 'click' (pass to click) and 'center' (absolute screen pixels). A region makes it faster."
     )]
     async fn find_image_on_screen(
         &self,
@@ -1867,22 +2107,16 @@ set_element_value / invoke_element. Omit window_handle to use the foreground win
     ) -> Result<CallToolResult, McpError> {
         guard()?;
         let region = Self::region_of(&p.region);
-        let path = p.template_path.clone();
         let threshold = p.threshold.unwrap_or(0.9);
         let all = p.all_matches.unwrap_or(false);
         let bl = self.blocklist.clone();
-        let v = self
-            .worker
-            .run(move || -> Result<Value, String> {
-                let mut bm = match region {
-                    Some((x, y, w, h)) => desktop::capture_region(x, y, w, h)?,
-                    None => desktop::capture_virtual()?,
-                };
-                redact::apply_to_bitmap(&mut bm, &bl)?;
-                vision::find_image(&bm, &path, threshold, all)
+        let mut v = self
+            .job(move || {
+                let bm = Self::capture_redacted(region, &bl)?;
+                vision::find_image(&bm, &p.template_path, threshold, all)
             })
-            .await
-            .map_err(mcp_err)?;
+            .await?;
+        with_click_points(v.get_mut("matches"));
         json_ok(&v)
     }
 
@@ -1898,7 +2132,7 @@ set_element_value / invoke_element. Omit window_handle to use the foreground win
         let path = p.path.clone();
         let bl = self.blocklist.clone();
         self.worker
-            .run(move || -> Result<(), String> {
+            .try_run(move || -> Result<(), String> {
                 let mut bm = match region {
                     Some((x, y, w, h)) => desktop::capture_region(x, y, w, h)?,
                     None => desktop::capture_virtual()?,
@@ -1911,7 +2145,9 @@ set_element_value / invoke_element. Omit window_handle to use the foreground win
         text_ok(format!("Saved screenshot to {}.", p.path))
     }
 
-    #[tool(description = "Read the clipboard text.")]
+    #[tool(
+        description = "Paste with Ctrl+V into the focused control, optionally putting text on the clipboard first."
+    )]
     async fn paste(
         &self,
         Parameters(p): Parameters<PasteParams>,
@@ -1924,7 +2160,7 @@ set_element_value / invoke_element. Omit window_handle to use the foreground win
                 .map_err(mcp_err)?;
         }
         self.worker
-            .run(|| input::press_chord("ctrl+v"))
+            .try_run(|| agent::press("ctrl+v"))
             .await
             .map_err(mcp_err)?;
         text_ok("Pasted via Ctrl+V.")
@@ -1936,7 +2172,7 @@ set_element_value / invoke_element. Omit window_handle to use the foreground win
     async fn copy_selection(&self) -> Result<CallToolResult, McpError> {
         guard()?;
         self.worker
-            .run(|| input::press_chord("ctrl+c"))
+            .try_run(|| agent::press("ctrl+c"))
             .await
             .map_err(mcp_err)?;
         tokio::time::sleep(std::time::Duration::from_millis(80)).await;
@@ -1965,7 +2201,7 @@ set_element_value / invoke_element. Omit window_handle to use the foreground win
         let bl = self.blocklist.clone();
         let target = self
             .worker
-            .run(move || -> Result<Option<i64>, String> {
+            .try_run(move || -> Result<Option<i64>, String> {
                 let hwnd = match (handle, scope.as_str()) {
                     (Some(h), _) => Some(winutil::hwnd_from_id(h)),
                     (None, "foreground" | "window") => winutil::foreground_window(),
@@ -1991,7 +2227,7 @@ set_element_value / invoke_element. Omit window_handle to use the foreground win
 
         let baseline = self
             .worker
-            .run(move || {
+            .try_run(move || {
                 if let Some(h) = target {
                     capture::capture_window(winutil::hwnd_from_id(h))
                         .map(|bm| desktop::signature(&bm))
@@ -2007,7 +2243,7 @@ set_element_value / invoke_element. Omit window_handle to use the foreground win
             tokio::time::sleep(std::time::Duration::from_secs_f64(poll)).await;
             let cur = self
                 .worker
-                .run(move || {
+                .try_run(move || {
                     if let Some(h) = target {
                         capture::capture_window(winutil::hwnd_from_id(h))
                             .map(|bm| desktop::signature(&bm))
@@ -2030,15 +2266,40 @@ set_element_value / invoke_element. Omit window_handle to use the foreground win
     }
 }
 
-#[tool_handler]
 impl ServerHandler for Cu {
     fn get_info(&self) -> ServerInfo {
         let mut info = ServerInfo::default();
-        info.protocol_version = ProtocolVersion::V_2024_11_05;
+        // The newest revision offered; older clients get the one they ask for.
+        info.protocol_version = ProtocolVersion::LATEST;
         info.capabilities = ServerCapabilities::builder().enable_tools().build();
         info.server_info = Implementation::from_build_env();
         info.instructions = Some(INSTRUCTIONS.into());
         info
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, McpError> {
+        Ok(ListToolsResult::with_all_items(self.tools.to_vec()))
+    }
+
+    fn get_tool(&self, name: &str) -> Option<Tool> {
+        self.tools.iter().find(|t| t.name == name).cloned()
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, McpError> {
+        let cancelled = context.ct.clone();
+        // Dropping the call makes the automation thread give up on it.
+        tokio::select! {
+            r = self.tool_router.call(ToolCallContext::new(self, request, context)) => r,
+            _ = cancelled.cancelled() => Err(mcp_err("cancelled by the client")),
+        }
     }
 }
 

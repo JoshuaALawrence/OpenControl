@@ -68,8 +68,8 @@ class Client:
     def request(self, method, params=None, timeout=60.0):
         return self.finish(self.start(method, params), timeout)
 
-    def call(self, name, /, timeout=60.0, **args):
-        r = self.request("tools/call", {"name": name, "arguments": args}, timeout)
+    def call(self, name, /, client_timeout=60.0, **args):
+        r = self.request("tools/call", {"name": name, "arguments": args}, client_timeout)
         if r.get("isError"):
             raise ToolError(text(r))
         return r
