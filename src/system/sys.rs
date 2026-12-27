@@ -4,7 +4,7 @@ use std::io::Read;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 
@@ -340,6 +340,54 @@ fn contain(child: &Child) -> Result<Tree, String> {
     Ok(tree)
 }
 
+/// Our own console, when it has no window and nothing else uses it. Starting another one
+/// for every command takes about as long as the command itself. Otherwise a command gets its
+/// own, so that it cannot write into a terminal or disturb the client or another command.
+struct HiddenConsole {
+    code_pages: (u32, u32),
+    _alone: MutexGuard<'static, ()>,
+}
+
+impl HiddenConsole {
+    fn borrow() -> Option<HiddenConsole> {
+        use windows::Win32::System::Console::{
+            GetConsoleCP, GetConsoleOutputCP, GetConsoleProcessList, GetConsoleWindow,
+            SetConsoleCtrlHandler,
+        };
+        static IN_USE: Mutex<()> = Mutex::new(());
+        // A command may send Ctrl+C to everything on its console.
+        static IGNORES_BREAK: LazyLock<bool> =
+            LazyLock::new(|| unsafe { SetConsoleCtrlHandler(Some(ignore_break), true) }.is_ok());
+        let alone = match IN_USE.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => return None,
+        };
+        let ours =
+            unsafe { GetConsoleProcessList(&mut [0; 2]) == 1 && GetConsoleWindow().is_invalid() };
+        (ours && *IGNORES_BREAK).then(|| HiddenConsole {
+            code_pages: unsafe { (GetConsoleCP(), GetConsoleOutputCP()) },
+            _alone: alone,
+        })
+    }
+}
+
+impl Drop for HiddenConsole {
+    /// `chcp` in one command must not change how the next one writes.
+    fn drop(&mut self) {
+        use windows::Win32::System::Console::{SetConsoleCP, SetConsoleOutputCP};
+        unsafe {
+            let _ = SetConsoleCP(self.code_pages.0);
+            let _ = SetConsoleOutputCP(self.code_pages.1);
+        }
+    }
+}
+
+unsafe extern "system" fn ignore_break(event: u32) -> windows::core::BOOL {
+    use windows::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT};
+    (event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT).into()
+}
+
 /// Run a program to completion or until the timeout, which kills it and everything
 /// it started. On a normal exit, programs it left in the background keep running.
 fn run_capture(program: &str, args: &[&str], timeout_secs: u64) -> Result<Value, String> {
@@ -348,13 +396,19 @@ fn run_capture(program: &str, args: &[&str], timeout_secs: u64) -> Result<Value,
         CREATE_NO_WINDOW, CREATE_SUSPENDED, WaitForSingleObject,
     };
     let fail = |e: &dyn std::fmt::Display| format!("failed to launch {program}: {e}");
+    let console = HiddenConsole::borrow();
+    let window = if console.is_some() {
+        Default::default()
+    } else {
+        CREATE_NO_WINDOW
+    };
     // Suspended, so it cannot start children before it belongs to the job.
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .creation_flags((CREATE_NO_WINDOW | CREATE_SUSPENDED).0)
+        .creation_flags((window | CREATE_SUSPENDED).0)
         .spawn()
         .map_err(|e| fail(&e))?;
     let (Some(out), Some(err)) = (child.stdout.take(), child.stderr.take()) else {
