@@ -78,6 +78,8 @@ struct EnumWin {
     info: crate::blocklist::WindowInfo,
     blocked: bool,
     cloaked: bool,
+    // Only ordinary windows are trusted to hide what is behind them.
+    opaque: bool,
 }
 
 /// Redact every blocked window visible in `bm`, in place.
@@ -105,7 +107,7 @@ pub fn apply_to_bitmap(bm: &mut Bitmap, bl: &Blocklist) -> Result<RedactOutcome,
         .iter()
         .enumerate()
         .filter_map(|(z, w)| {
-            if w.blocked || w.cloaked {
+            if w.blocked || w.cloaked || !w.opaque {
                 return None;
             }
             let (l, t, r, b) = w.info.rect?;
@@ -189,17 +191,21 @@ pub fn apply_to_bitmap(bm: &mut Bitmap, bl: &Blocklist) -> Result<RedactOutcome,
 }
 
 fn enumerate_windows(bl: &Blocklist) -> Vec<EnumWin> {
-    winutil::enum_top_level()
+    winutil::enum_visible()
         .into_iter()
         .map(|hwnd| {
             let info = winutil::window_info(hwnd);
-            let blocked = bl.is_blocked(&info);
+            // A dialog or menu may carry no name of its own: judge it by its owner too.
+            let owner = winutil::root_owner(hwnd);
+            let blocked = bl.is_blocked(&info)
+                || (owner != hwnd && bl.is_blocked(&winutil::window_info(owner)));
             let cloaked = winutil::is_cloaked(hwnd);
             EnumWin {
                 hwnd,
                 info,
                 blocked,
                 cloaked,
+                opaque: winutil::is_user_window(hwnd) && !winutil::is_click_through(hwnd),
             }
         })
         .collect()
@@ -531,5 +537,47 @@ mod tests {
         let p = pixel(&bm, 10, 4);
         assert!(p[0] > 0 && p[0] < 255, "expected blended gray, got {:?}", p);
         assert_eq!(p[3], 255);
+    }
+
+    #[test]
+    fn hides_blocked_tool_windows_and_their_untitled_popups() {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        use windows::core::{HSTRING, w};
+        let open = |title: &str, ex: WINDOW_EX_STYLE, x: i32, owner: Option<HWND>| unsafe {
+            CreateWindowExW(
+                ex | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+                w!("Static"),
+                &HSTRING::from(title),
+                WS_POPUP | WS_VISIBLE,
+                x,
+                20,
+                40,
+                40,
+                owner,
+                None,
+                None,
+                None,
+            )
+            .expect("test window")
+        };
+        let tool = open("OC Redact Secret", WS_EX_TOOLWINDOW, 20, None);
+        let popup = open("", WINDOW_EX_STYLE(0), 100, Some(tool));
+        let other = open("", WS_EX_TOOLWINDOW, 180, None);
+        // An overlay that lets the picture through must not count as cover.
+        let overlay = open("OC Overlay", WS_EX_TRANSPARENT | WS_EX_LAYERED, 20, None);
+        let bl = Blocklist::from_json_str(r#"{ "rules": [{ "title": "OC Redact Secret" }] }"#)
+            .expect("rules");
+        let mut bm = solid_bitmap(260, 100, [9, 9, 9]);
+        let result = apply_to_bitmap(&mut bm, &bl);
+        for h in [overlay, other, popup, tool] {
+            let _ = unsafe { DestroyWindow(h) };
+        }
+        result.expect("redaction");
+        let untouched = [9, 9, 9, 255];
+        assert_ne!(pixel(&bm, 40, 40), untouched, "tool window");
+        assert_ne!(pixel(&bm, 120, 40), untouched, "untitled popup");
+        assert_eq!(pixel(&bm, 200, 40), untouched, "someone else's window");
+        assert_eq!(pixel(&bm, 80, 40), untouched, "between the windows");
     }
 }

@@ -23,8 +23,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HWND_TOP, HWND_TOPMOST, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, IsZoomed, MSG,
     PM_NOREMOVE, PeekMessageW, PostMessageW, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
     SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow,
-    SetWindowPos, ShowWindowAsync, WM_CLOSE, WS_CHILD, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
-    WindowFromPoint,
+    SetWindowPos, ShowWindowAsync, WM_CLOSE, WS_CHILD, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP, WindowFromPoint,
 };
 use windows::core::BOOL;
 use windows::core::{PCWSTR, PWSTR};
@@ -52,24 +52,15 @@ pub fn foreground_window() -> Option<HWND> {
 
 extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     unsafe {
-        let acc = &mut *(lparam.0 as *mut Vec<HWND>);
-        if !IsWindowVisible(hwnd).as_bool() {
-            return TRUE;
+        if IsWindowVisible(hwnd).as_bool() {
+            (*(lparam.0 as *mut Vec<HWND>)).push(hwnd);
         }
-        if GetWindowTextLengthW(hwnd) == 0 {
-            return TRUE;
-        }
-        // Skip tool windows that aren't user task targets.
-        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-        if ex & WS_EX_TOOLWINDOW.0 != 0 {
-            return TRUE;
-        }
-        acc.push(hwnd);
-        TRUE
     }
+    TRUE
 }
 
-pub fn enum_top_level() -> Vec<HWND> {
+/// Every visible top-level window, topmost first, including untitled and tool windows.
+pub fn enum_visible() -> Vec<HWND> {
     let mut acc: Vec<HWND> = Vec::new();
     unsafe {
         let _ = windows::Win32::UI::WindowsAndMessaging::EnumWindows(
@@ -78,6 +69,25 @@ pub fn enum_top_level() -> Vec<HWND> {
         );
     }
     acc
+}
+
+/// True for a titled window that is not a tool window: one a user would call an open window.
+pub fn is_user_window(hwnd: HWND) -> bool {
+    unsafe {
+        GetWindowTextLengthW(hwnd) != 0
+            && GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 == 0
+    }
+}
+
+/// True for an overlay that lets clicks, and usually the picture, through.
+pub fn is_click_through(hwnd: HWND) -> bool {
+    unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT.0 != 0 }
+}
+
+pub fn enum_top_level() -> Vec<HWND> {
+    let mut all = enum_visible();
+    all.retain(|h| is_user_window(*h));
+    all
 }
 
 pub fn window_title(hwnd: HWND) -> Option<String> {
@@ -141,6 +151,12 @@ pub fn window_info(hwnd: HWND) -> crate::blocklist::WindowInfo {
         class_name: window_class(hwnd),
         rect: window_rect(hwnd),
     }
+}
+
+/// The window at the end of the owner chain; the window itself when nothing owns it.
+pub fn root_owner(hwnd: HWND) -> HWND {
+    let owner = unsafe { GetAncestor(hwnd, GA_ROOTOWNER) };
+    if owner.0.is_null() { hwnd } else { owner }
 }
 
 /// The top-level (root) window under a physical screen point, if any.
