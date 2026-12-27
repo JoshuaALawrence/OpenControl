@@ -1,5 +1,4 @@
 use image::RgbaImage;
-use windows::core::{Error, Result, PWSTR, VARIANT};
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_ContainerFormatJpeg, GUID_WICPixelFormat24bppBGR,
@@ -7,9 +6,10 @@ use windows::Win32::Graphics::Imaging::{
 };
 use windows::Win32::System::Com::StructuredStorage::PROPBAG2;
 use windows::Win32::System::Com::{
-    CoCreateInstance, CLSCTX_INPROC_SERVER, STREAM_SEEK_CUR, STREAM_SEEK_SET,
+    CLSCTX_INPROC_SERVER, CoCreateInstance, STREAM_SEEK_CUR, STREAM_SEEK_SET,
 };
 use windows::Win32::UI::Shell::SHCreateMemStream;
+use windows::core::{Error, PWSTR, Result, VARIANT};
 
 /// Encode with the JPEG encoder built into Windows, at full colour resolution so that
 /// coloured text keeps its edges. Fails on a thread without COM.

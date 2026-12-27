@@ -6,7 +6,7 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once};
 use std::time::{Duration, Instant};
@@ -121,7 +121,7 @@ pub fn abandoned() -> bool {
 /// its first window, so every thread that creates one calls this first.
 pub fn init_dpi() {
     use windows::Win32::UI::HiDpi::{
-        SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
     };
     static DPI: Once = Once::new();
     DPI.call_once(|| unsafe {
@@ -146,7 +146,7 @@ impl Shared {
     }
 
     fn serve(&self, epoch: u64) {
-        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
         init_dpi();
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);

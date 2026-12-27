@@ -1,8 +1,8 @@
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::{OcrEngine, OcrResult};
 use windows::Security::Cryptography::CryptographicBuffer;
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 
 use crate::capture::Bitmap;
 
@@ -583,8 +583,10 @@ mod tests {
         let d = p.doubled();
         assert_eq!((d.w, d.h, d.px.len()), (8, 4, 32));
         assert!(d.px[3] < 105 && d.px[4] > 105);
-        assert!(d.px[..8]
-            .windows(2)
-            .all(|w| w[0] <= w[1].saturating_add(16)));
+        assert!(
+            d.px[..8]
+                .windows(2)
+                .all(|w| w[0] <= w[1].saturating_add(16))
+        );
     }
 }

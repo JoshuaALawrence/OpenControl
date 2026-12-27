@@ -72,10 +72,10 @@ impl BlockRule {
                 _ => return false,
             }
         }
-        if let Some(c) = &self.class_name {
-            if w.class_name.to_lowercase() != *c {
-                return false;
-            }
+        if let Some(c) = &self.class_name
+            && w.class_name.to_lowercase() != *c
+        {
+            return false;
         }
         true
     }
@@ -183,7 +183,7 @@ pub fn install(bl: Arc<Blocklist>) {
 
 /// True when the user blocked this window, the window it sits in, or the one that owns it.
 pub fn blocks(hwnd: windows::Win32::Foundation::HWND) -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GA_ROOT, GA_ROOTOWNER};
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GA_ROOTOWNER, GetAncestor};
     let Some(bl) = INSTALLED.get().filter(|b| !b.is_empty()) else {
         return false;
     };

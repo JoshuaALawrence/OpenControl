@@ -1,7 +1,8 @@
 [package]
 name = "opencontrol"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
+rust-version = "1.88"
 description = "An all-Rust Model Context Protocol server that gives any AI full control of a Windows computer."
 license = "AGPL-3.0-or-later"
 publish = false
@@ -15,7 +16,7 @@ name = "OpenControl"
 path = "src/main.rs"
 
 [profile.release]
-opt-level = "z"
+opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true

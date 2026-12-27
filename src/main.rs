@@ -13,10 +13,10 @@ use rmcp::model::{
     PaginatedRequestParams, ProtocolVersion, ServerCapabilities, ServerInfo, Tool, ToolAnnotations,
 };
 use rmcp::service::RequestContext;
-use rmcp::{tool, tool_router, ErrorData as McpError, RoleServer, ServerHandler, ServiceExt};
+use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, ServiceExt, tool, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
@@ -2366,8 +2366,8 @@ async fn main() -> anyhow::Result<()> {
 
 /// Set the console window title (no-op if not attached to a console).
 fn set_console_title(title: &str) {
-    use windows::core::HSTRING;
     use windows::Win32::System::Console::SetConsoleTitleW;
+    use windows::core::HSTRING;
     let _ = unsafe { SetConsoleTitleW(&HSTRING::from(title)) };
 }
 

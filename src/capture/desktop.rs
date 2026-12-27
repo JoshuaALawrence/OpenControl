@@ -2,9 +2,8 @@ use base64::Engine;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{ExtendedColorType, ImageEncoder, Rgba, RgbaImage};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::Mutex;
-use windows::core::w;
 use windows::Win32::Foundation::{BOOL, LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateDCW, DeleteDC, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
@@ -14,8 +13,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
     SM_YVIRTUALSCREEN,
 };
+use windows::core::w;
 
-use crate::capture::{jpeg, resize, Bitmap, Canvas};
+use crate::capture::{Bitmap, Canvas, jpeg, resize};
 
 // ---------------------------------------------------------------------------
 // View state: maps model image-space coordinates back to physical screen pixels.
@@ -604,7 +604,7 @@ mod tests {
 
     #[test]
     fn encoded_images_decode_to_the_same_picture() {
-        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
         let img = RgbaImage::from_fn(61, 37, |x, y| Rgba([x as u8 * 4, y as u8 * 6, 99, 255]));
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);

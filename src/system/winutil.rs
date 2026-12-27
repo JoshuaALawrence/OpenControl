@@ -1,32 +1,32 @@
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
-use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, BOOL, ERROR_ACCESS_DENIED, HANDLE, HWND, LPARAM, POINT, RECT, TRUE, WPARAM,
+    BOOL, CloseHandle, ERROR_ACCESS_DENIED, HANDLE, HWND, LPARAM, POINT, RECT, TRUE, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
-    DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+    DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
 };
 use windows::Win32::Security::{
-    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel,
-    TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
+    TOKEN_QUERY, TokenIntegrityLevel,
 };
 use windows::Win32::System::Threading::{
-    AttachThreadInput, CreateProcessW, GetCurrentProcess, GetCurrentThreadId, OpenProcess,
-    OpenProcessToken, QueryFullProcessImageNameW, CREATE_NEW_CONSOLE, PROCESS_INFORMATION,
-    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW,
+    AttachThreadInput, CREATE_NEW_CONSOLE, CreateProcessW, GetCurrentProcess, GetCurrentThreadId,
+    OpenProcess, OpenProcessToken, PROCESS_INFORMATION, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, STARTUPINFOW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowDisplayAffinity,
-    GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
-    IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PeekMessageW, PostMessageW,
-    SetForegroundWindow, SetWindowPos, ShowWindowAsync, WindowFromPoint, GA_ROOT, GA_ROOTOWNER,
-    GWL_EXSTYLE, GWL_STYLE, GW_HWNDPREV, GW_OWNER, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, MSG,
-    PM_NOREMOVE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, WM_CLOSE, WS_CHILD, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    GA_ROOT, GA_ROOTOWNER, GW_HWNDPREV, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor,
+    GetClassNameW, GetForegroundWindow, GetWindow, GetWindowDisplayAffinity, GetWindowLongW,
+    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, HWND_NOTOPMOST,
+    HWND_TOP, HWND_TOPMOST, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, IsZoomed, MSG,
+    PM_NOREMOVE, PeekMessageW, PostMessageW, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
+    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow,
+    SetWindowPos, ShowWindowAsync, WM_CLOSE, WS_CHILD, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WindowFromPoint,
 };
+use windows::core::{PCWSTR, PWSTR};
 
 /// How long to wait for another application to carry out a window request.
 const SETTLE: Duration = Duration::from_millis(300);
@@ -46,11 +46,7 @@ pub fn is_window(hwnd: HWND) -> bool {
 
 pub fn foreground_window() -> Option<HWND> {
     let h = unsafe { GetForegroundWindow() };
-    if h.0.is_null() {
-        None
-    } else {
-        Some(h)
-    }
+    if h.0.is_null() { None } else { Some(h) }
 }
 
 extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -296,10 +292,11 @@ pub fn visible_frame_rect(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
 
 pub fn capture_origin_for_size(hwnd: HWND, width: i32, height: i32) -> (i32, i32) {
     let visible = visible_frame_rect(hwnd);
-    if let Some((l, t, r, b)) = visible {
-        if (r - l - width).abs() <= 2 && (b - t - height).abs() <= 2 {
-            return (l, t);
-        }
+    if let Some((l, t, r, b)) = visible
+        && (r - l - width).abs() <= 2
+        && (b - t - height).abs() <= 2
+    {
+        return (l, t);
     }
     window_rect(hwnd)
         .map(|(l, t, _, _)| (l, t))
@@ -492,10 +489,12 @@ pub fn activate(hwnd: HWND) -> bool {
         // input state with the current foreground thread. Sharing it with a hung
         // thread would make us hang too.
         let fg = GetForegroundWindow();
-        if !fg.0.is_null() && !is_hung(fg) && !is_hung(hwnd) {
-            if let Some(_attached) = AttachedInput::new(GetWindowThreadProcessId(fg, None)) {
-                let _ = SetForegroundWindow(hwnd);
-            }
+        if !fg.0.is_null()
+            && !is_hung(fg)
+            && !is_hung(hwnd)
+            && let Some(_attached) = AttachedInput::new(GetWindowThreadProcessId(fg, None))
+        {
+            let _ = SetForegroundWindow(hwnd);
         }
         settled(there)
     }
@@ -678,13 +677,13 @@ pub fn unused_void(_p: *mut c_void) {}
 mod tests {
     use super::*;
     use std::sync::mpsc;
-    use windows::core::w;
     use windows::Win32::System::StationsAndDesktops::{
         GetThreadDesktop, GetUserObjectInformationW, UOI_NAME,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     };
+    use windows::core::w;
 
     /// Window tests only run on the hidden desktop of tests/isolated.py.
     fn on_hidden_desktop() -> bool {

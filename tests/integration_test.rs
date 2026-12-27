@@ -141,7 +141,7 @@ use std::io::{BufRead, BufReader};
 use std::process::{Child, ChildStdin, ChildStdout};
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 struct Server {
     child: Child,
@@ -186,10 +186,10 @@ impl Server {
             if self.reader.read_line(&mut line).unwrap_or(0) == 0 {
                 return None;
             }
-            if let Ok(v) = serde_json::from_str::<Value>(&line) {
-                if v.get("id").and_then(|i| i.as_i64()) == Some(want) {
-                    return Some(v);
-                }
+            if let Ok(v) = serde_json::from_str::<Value>(&line)
+                && v.get("id").and_then(|i| i.as_i64()) == Some(want)
+            {
+                return Some(v);
             }
         }
         None
@@ -300,11 +300,11 @@ fn test_blocklist_redaction_and_refusal() {
     let mut found = None;
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
-        if let Ok(lw) = unblocked.call("list_windows", json!({})) {
-            if let Some(hit) = find_notepad(&lw) {
-                found = Some(hit);
-                break;
-            }
+        if let Ok(lw) = unblocked.call("list_windows", json!({}))
+            && let Some(hit) = find_notepad(&lw)
+        {
+            found = Some(hit);
+            break;
         }
         std::thread::sleep(Duration::from_millis(300));
     }

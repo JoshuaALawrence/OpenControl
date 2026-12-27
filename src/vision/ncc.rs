@@ -75,76 +75,82 @@ macro_rules! kernels {
                 tw: usize,
                 out: &mut [f32],
             ) {
-                const REGS: usize = 8;
-                let n = out.len();
-                let mut i = 0;
-                while i + REGS * $lanes <= n {
-                    let mut acc = [$zero(); REGS];
-                    for (r, row) in t.chunks_exact(tw).enumerate() {
-                        let base = s.add(r * stride + i);
-                        for (c, &v) in row.iter().enumerate() {
-                            let v = $set1(v);
-                            let p = base.add(c);
-                            acc[0] = $madd(v, $load(p), acc[0]);
-                            acc[1] = $madd(v, $load(p.add($lanes)), acc[1]);
-                            acc[2] = $madd(v, $load(p.add(2 * $lanes)), acc[2]);
-                            acc[3] = $madd(v, $load(p.add(3 * $lanes)), acc[3]);
-                            acc[4] = $madd(v, $load(p.add(4 * $lanes)), acc[4]);
-                            acc[5] = $madd(v, $load(p.add(5 * $lanes)), acc[5]);
-                            acc[6] = $madd(v, $load(p.add(6 * $lanes)), acc[6]);
-                            acc[7] = $madd(v, $load(p.add(7 * $lanes)), acc[7]);
+                // SAFETY: the caller keeps every window inside the slice behind `s`.
+                unsafe {
+                    const REGS: usize = 8;
+                    let n = out.len();
+                    let mut i = 0;
+                    while i + REGS * $lanes <= n {
+                        let mut acc = [$zero(); REGS];
+                        for (r, row) in t.chunks_exact(tw).enumerate() {
+                            let base = s.add(r * stride + i);
+                            for (c, &v) in row.iter().enumerate() {
+                                let v = $set1(v);
+                                let p = base.add(c);
+                                acc[0] = $madd(v, $load(p), acc[0]);
+                                acc[1] = $madd(v, $load(p.add($lanes)), acc[1]);
+                                acc[2] = $madd(v, $load(p.add(2 * $lanes)), acc[2]);
+                                acc[3] = $madd(v, $load(p.add(3 * $lanes)), acc[3]);
+                                acc[4] = $madd(v, $load(p.add(4 * $lanes)), acc[4]);
+                                acc[5] = $madd(v, $load(p.add(5 * $lanes)), acc[5]);
+                                acc[6] = $madd(v, $load(p.add(6 * $lanes)), acc[6]);
+                                acc[7] = $madd(v, $load(p.add(7 * $lanes)), acc[7]);
+                            }
                         }
-                    }
-                    for (j, a) in acc.iter().enumerate() {
-                        $store(out.as_mut_ptr().add(i + j * $lanes), *a);
-                    }
-                    i += REGS * $lanes;
-                }
-                while i + $lanes <= n {
-                    let mut acc = $zero();
-                    for (r, row) in t.chunks_exact(tw).enumerate() {
-                        let base = s.add(r * stride + i);
-                        for (c, &v) in row.iter().enumerate() {
-                            acc = $madd($set1(v), $load(base.add(c)), acc);
+                        for (j, a) in acc.iter().enumerate() {
+                            $store(out.as_mut_ptr().add(i + j * $lanes), *a);
                         }
+                        i += REGS * $lanes;
                     }
-                    $store(out.as_mut_ptr().add(i), acc);
-                    i += $lanes;
-                }
-                while i < n {
-                    out[i] = super::scalar::dot(s.add(i), stride, t, tw) as f32;
-                    i += 1;
+                    while i + $lanes <= n {
+                        let mut acc = $zero();
+                        for (r, row) in t.chunks_exact(tw).enumerate() {
+                            let base = s.add(r * stride + i);
+                            for (c, &v) in row.iter().enumerate() {
+                                acc = $madd($set1(v), $load(base.add(c)), acc);
+                            }
+                        }
+                        $store(out.as_mut_ptr().add(i), acc);
+                        i += $lanes;
+                    }
+                    while i < n {
+                        out[i] = super::scalar::dot(s.add(i), stride, t, tw) as f32;
+                        i += 1;
+                    }
                 }
             }
 
             #[target_feature(enable = $feature)]
             pub unsafe fn dot(s: *const f32, stride: usize, t: &[f32], tw: usize) -> f64 {
-                let mut total = 0f64;
-                for (r, row) in t.chunks_exact(tw).enumerate() {
-                    let base = s.add(r * stride);
-                    let (mut a, mut b) = ($zero(), $zero());
-                    let mut c = 0;
-                    while c + 2 * $lanes <= tw {
-                        a = $madd($load(row.as_ptr().add(c)), $load(base.add(c)), a);
-                        b = $madd(
-                            $load(row.as_ptr().add(c + $lanes)),
-                            $load(base.add(c + $lanes)),
-                            b,
-                        );
-                        c += 2 * $lanes;
+                // SAFETY: the caller keeps every window inside the slice behind `s`.
+                unsafe {
+                    let mut total = 0f64;
+                    for (r, row) in t.chunks_exact(tw).enumerate() {
+                        let base = s.add(r * stride);
+                        let (mut a, mut b) = ($zero(), $zero());
+                        let mut c = 0;
+                        while c + 2 * $lanes <= tw {
+                            a = $madd($load(row.as_ptr().add(c)), $load(base.add(c)), a);
+                            b = $madd(
+                                $load(row.as_ptr().add(c + $lanes)),
+                                $load(base.add(c + $lanes)),
+                                b,
+                            );
+                            c += 2 * $lanes;
+                        }
+                        let mut lanes = [0f32; 2 * $lanes];
+                        $store(lanes.as_mut_ptr(), a);
+                        $store(lanes.as_mut_ptr().add($lanes), b);
+                        for v in lanes {
+                            total += v as f64;
+                        }
+                        while c < tw {
+                            total += row[c] as f64 * *base.add(c) as f64;
+                            c += 1;
+                        }
                     }
-                    let mut lanes = [0f32; 2 * $lanes];
-                    $store(lanes.as_mut_ptr(), a);
-                    $store(lanes.as_mut_ptr().add($lanes), b);
-                    for v in lanes {
-                        total += v as f64;
-                    }
-                    while c < tw {
-                        total += row[c] as f64 * *base.add(c) as f64;
-                        c += 1;
-                    }
+                    total
                 }
-                total
             }
         }
     };
@@ -175,19 +181,25 @@ kernels!(
 
 mod scalar {
     pub unsafe fn dot(s: *const f32, stride: usize, t: &[f32], tw: usize) -> f64 {
-        let mut total = 0f64;
-        for (r, row) in t.chunks_exact(tw).enumerate() {
-            for (c, &v) in row.iter().enumerate() {
-                total += v as f64 * *s.add(r * stride + c) as f64;
+        // SAFETY: the caller keeps every window inside the slice behind `s`.
+        unsafe {
+            let mut total = 0f64;
+            for (r, row) in t.chunks_exact(tw).enumerate() {
+                for (c, &v) in row.iter().enumerate() {
+                    total += v as f64 * *s.add(r * stride + c) as f64;
+                }
             }
+            total
         }
-        total
     }
 
     #[cfg(not(target_arch = "x86_64"))]
     pub unsafe fn corr(s: *const f32, stride: usize, t: &[f32], tw: usize, out: &mut [f32]) {
-        for (i, o) in out.iter_mut().enumerate() {
-            *o = dot(s.add(i), stride, t, tw) as f32;
+        // SAFETY: the caller keeps every window inside the slice behind `s`.
+        unsafe {
+            for (i, o) in out.iter_mut().enumerate() {
+                *o = dot(s.add(i), stride, t, tw) as f32;
+            }
         }
     }
 }

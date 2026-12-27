@@ -1,8 +1,7 @@
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-pub const INTERRUPT_MSG: &str =
-    "OpenControl was stopped by the user with the physical Escape key. \
+pub const INTERRUPT_MSG: &str = "OpenControl was stopped by the user with the physical Escape key. \
 Stop your work, do not call further OpenControl tools in this turn, and send a final message \
 noting that the user stopped OpenControl.";
 
@@ -131,14 +130,14 @@ pub fn spawn_escape_watcher() {
 /// Receive keyboard raw input for the whole session on a message-only window.
 /// Returns only on failure or when the message loop ends.
 fn listen_raw_input() -> windows::core::Result<()> {
-    use windows::core::w;
     use windows::Win32::UI::Input::{
-        RegisterRawInputDevices, HRAWINPUT, RAWINPUTDEVICE, RIDEV_INPUTSINK,
+        HRAWINPUT, RAWINPUTDEVICE, RIDEV_INPUTSINK, RegisterRawInputDevices,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DispatchMessageW, GetMessageW, HWND_MESSAGE, MSG, WINDOW_EX_STYLE,
         WINDOW_STYLE, WM_INPUT,
     };
+    use windows::core::w;
     crate::worker::init_dpi();
     unsafe {
         let hwnd = CreateWindowExW(
@@ -167,12 +166,11 @@ fn listen_raw_input() -> windows::core::Result<()> {
         RAW_ACTIVE.store(true, Ordering::SeqCst);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
-            if msg.message == WM_INPUT {
-                if let Some(key) = read_raw_key(HRAWINPUT(msg.lParam.0 as *mut _)) {
-                    if is_physical_escape(&key) {
-                        INTERRUPTED.store(true, Ordering::SeqCst);
-                    }
-                }
+            if msg.message == WM_INPUT
+                && let Some(key) = read_raw_key(HRAWINPUT(msg.lParam.0 as *mut _))
+                && is_physical_escape(&key)
+            {
+                INTERRUPTED.store(true, Ordering::SeqCst);
             }
             DispatchMessageW(&msg);
         }

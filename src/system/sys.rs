@@ -1,4 +1,4 @@
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::io::Read;
 use std::os::windows::io::AsRawHandle;
@@ -203,7 +203,7 @@ fn decode_console(data: &[u8]) -> String {
 
 fn decode_oem(data: &[u8]) -> Option<String> {
     use windows::Win32::Globalization::{
-        GetOEMCP, MultiByteToWideChar, MULTI_BYTE_TO_WIDE_CHAR_FLAGS,
+        GetOEMCP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar,
     };
     unsafe {
         let page = GetOEMCP();
@@ -282,9 +282,9 @@ impl Tree {
 
     fn set_kill_on_close(&self, kill: bool) -> windows::core::Result<()> {
         use windows::Win32::System::JobObjects::{
-            JobObjectExtendedLimitInformation, SetInformationJobObject,
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+            SetInformationJobObject,
         };
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         // Without this, programs that start a child outside their job fail to do so.
@@ -345,7 +345,7 @@ fn contain(child: &Child) -> Result<Tree, String> {
 fn run_capture(program: &str, args: &[&str], timeout_secs: u64) -> Result<Value, String> {
     use windows::Win32::Foundation::WAIT_OBJECT_0;
     use windows::Win32::System::Threading::{
-        WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED,
+        CREATE_NO_WINDOW, CREATE_SUSPENDED, WaitForSingleObject,
     };
     let fail = |e: &dyn std::fmt::Display| format!("failed to launch {program}: {e}");
     // Suspended, so it cannot start children before it belongs to the job.
@@ -463,7 +463,7 @@ pub fn list_directory(path: &str) -> Result<Value, String> {
 // ---------------------------------------------------------------------------
 fn snapshot_processes() -> Result<Vec<(u32, String)>, String> {
     use windows::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
         TH32CS_SNAPPROCESS,
     };
     let mut out = Vec::new();
@@ -514,7 +514,7 @@ pub fn list_processes(filter: Option<&str>, limit: usize) -> Result<Value, Strin
 
 /// Terminate a process by pid, or by exe name (all matching). Returns killed pids.
 pub fn kill_process(pid: Option<u32>, name: Option<&str>, force: bool) -> Result<Value, String> {
-    use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
     let _ = force; // TerminateProcess is already forceful; flag kept for parity.
 
     let targets: Vec<u32> = if let Some(p) = pid {

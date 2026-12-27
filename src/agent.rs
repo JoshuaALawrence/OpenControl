@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use image::RgbaImage;
 use windows::Win32::Foundation::HWND;
 
-use crate::blocklist::{allow, blocks, BLOCKED_MSG};
-use crate::capture::{self, desktop, Bitmap};
+use crate::blocklist::{BLOCKED_MSG, allow, blocks};
+use crate::capture::{self, Bitmap, desktop};
 use crate::tree::{self, Snapshot};
 use crate::uia::{self, Query};
 use crate::{input, interrupt, winutil};
@@ -203,7 +203,9 @@ fn marks_in_view(s: &Snapshot) -> Vec<(i64, i32, i32, i32, i32)> {
 pub fn shrink(bm: &Bitmap, max_dimension: Option<u32>) -> Result<(RgbaImage, f64), String> {
     let img = desktop::bitmap_to_image(bm).ok_or("failed to wrap pixels")?;
     Ok(match max_dimension {
-        None => desktop::scale_for_model(img, desktop::MODEL_MAX_DIM, Some(desktop::MODEL_MAX_TOKENS)),
+        None => {
+            desktop::scale_for_model(img, desktop::MODEL_MAX_DIM, Some(desktop::MODEL_MAX_TOKENS))
+        }
         Some(d) => desktop::scale_to(img, d),
     })
 }
@@ -630,7 +632,7 @@ impl Aim {
             let last_try = started.elapsed() >= timeout;
             match pick(hwnd, &q, last_try) {
                 Err(e) if last_try || e == BLOCKED_MSG || !winutil::is_window(hwnd) => {
-                    return Err(e)
+                    return Err(e);
                 }
                 Err(_) => interrupt::sleep(Duration::from_millis(100))?,
                 Ok(i) => return Ok(i),

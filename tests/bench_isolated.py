@@ -22,6 +22,45 @@ def timed(fn, n):
     return ms, last
 
 
+def index_of(body, label):
+    return int(re.search(rf"\[(\d+)\] {label}", body).group(1))
+
+
+class Tally:
+    """Counts what a task costs the client: calls, bytes sent back and time."""
+
+    def __init__(self, client):
+        self.client, self.calls, self.bytes, self.start = client, 0, 0, time.perf_counter()
+
+    def __call__(self, name, **args):
+        body = text(self.client.call(name, **args))
+        self.calls += 1
+        self.bytes += len(body.encode())
+        return body
+
+    def report(self):
+        return {"calls": self.calls, "text_bytes": self.bytes,
+                "ms": round((time.perf_counter() - self.start) * 1000, 1)}
+
+
+def form_task(client, h, batched):
+    """Look, fill a field, tick a box, press a button, see that it worked."""
+    t = Tally(client)
+    tree = t("get_ui_tree", window_handle=h)
+    if batched:
+        done = t("act", window_handle=h, steps=[
+            {"do": "set_value", "index": index_of(tree, 'Edit "User name'), "text": "ann"},
+            {"do": "toggle", "index": index_of(tree, 'CheckBox "Option 1"')},
+            {"do": "invoke", "index": index_of(tree, 'Button "Save as"')}])
+    else:
+        t("set_element_value", element_index=index_of(tree, 'Edit "User name'), value="ann")
+        t("invoke_element", element_index=index_of(tree, 'CheckBox "Option 1"'), action="toggle")
+        t("invoke_element", element_index=index_of(tree, 'Button "Save as"'))
+        done = t("get_ui_tree", window_handle=h)
+    assert "Status: saved" in done, done
+    return t.report()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--exe", required=True)
@@ -45,6 +84,7 @@ def main():
     c = Client(a.exe)
     try:
         ms, tools = timed(lambda: c.request("tools/list"), 5)
+        schemas = {t["name"]: t["inputSchema"].get("properties", {}) for t in tools["tools"]}
         blob = json.dumps(tools["tools"], separators=(",", ":"))
         out["tools_list"] = {"median_ms": round(statistics.median(ms), 1), "tools": len(tools["tools"]),
                              "bytes": len(blob), "instructions_bytes": len(c.init.get("instructions", ""))}
@@ -64,11 +104,19 @@ def main():
             record(f"{kind}.find_name", ms, r)
             ms, r = timed(lambda: c.call("find_elements", window_handle=h, control_type="Button"), a.n)
             record(f"{kind}.find_buttons", ms, r)
+            if "changes_only" in schemas["get_ui_tree"]:
+                ms, r = timed(lambda: c.call("get_ui_tree", window_handle=h, changes_only=True), a.n)
+                record(f"{kind}.tree_unchanged", ms, r)
             try:
                 ms, r = timed(lambda: c.call("observe", window_handle=h), max(3, a.n // 3))
                 record(f"{kind}.observe", ms, r)
             except ToolError as e:
                 print(f"{kind}.observe unavailable: {e}")
+            if kind == "forms":
+                for how in ["separate", "act"][:1 + ("act" in schemas)]:
+                    runs = [form_task(c, h, how == "act") for _ in range(3)]
+                    out[f"task.{how}"] = min(runs, key=lambda r: r["ms"])
+                    print(f"task.{how}", json.dumps(out[f"task.{how}"]), flush=True)
     finally:
         c.close()
         for p in procs:

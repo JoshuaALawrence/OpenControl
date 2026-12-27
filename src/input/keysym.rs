@@ -113,21 +113,19 @@ fn named(k: &str) -> Option<(u16, bool)> {
         "kp_decimal" => (kb::VK_DECIMAL.0, false),
         _ => {
             // function keys F1..F24
-            if let Some(rest) = k.strip_prefix('f') {
-                if let Ok(n) = rest.parse::<u16>() {
-                    if (1..=24).contains(&n) {
-                        return Some((kb::VK_F1.0 + (n - 1), false));
-                    }
-                }
+            if let Some(rest) = k.strip_prefix('f')
+                && let Ok(n) = rest.parse::<u16>()
+                && (1..=24).contains(&n)
+            {
+                return Some((kb::VK_F1.0 + (n - 1), false));
             }
             // numpad digits: kp_0..kp_9 / numpad_0..numpad_9
             for prefix in ["kp_", "numpad_"] {
-                if let Some(rest) = k.strip_prefix(prefix) {
-                    if let Ok(n) = rest.parse::<u16>() {
-                        if n <= 9 {
-                            return Some((kb::VK_NUMPAD0.0 + n, false));
-                        }
-                    }
+                if let Some(rest) = k.strip_prefix(prefix)
+                    && let Ok(n) = rest.parse::<u16>()
+                    && n <= 9
+                {
+                    return Some((kb::VK_NUMPAD0.0 + n, false));
                 }
             }
             return None;

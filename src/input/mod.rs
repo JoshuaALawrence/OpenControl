@@ -6,11 +6,11 @@ use windows::Win32::Foundation::{GetLastError, POINT};
 #[cfg(not(test))]
 use windows::Win32::UI::Input::KeyboardAndMouse::SendInput;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE,
-    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
-    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-    MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY,
+    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSE_EVENT_FLAGS,
+    MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
+    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY,
     VK_ESCAPE, VK_RETURN, VK_TAB,
 };
 #[cfg(not(test))]
@@ -56,10 +56,10 @@ fn release_if_interrupted() {
 pub fn release_held_buttons() {
     let down = BUTTONS_DOWN.swap(0, Ordering::SeqCst);
     for button in [Button::Left, Button::Right, Button::Middle] {
-        if down & button.bit() != 0 {
-            if let Err(e) = release(button.up()) {
-                eprintln!("opencontrol: could not release a held mouse button: {e}");
-            }
+        if down & button.bit() != 0
+            && let Err(e) = release(button.up())
+        {
+            eprintln!("opencontrol: could not release a held mouse button: {e}");
         }
     }
 }
@@ -399,7 +399,7 @@ fn char_events(c: char) -> Vec<(INPUT, INPUT)> {
                         key_input(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
                     )
                 })
-                .collect()
+                .collect();
         }
     };
     vec![key_events(vk.0, false)]

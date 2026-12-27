@@ -1,15 +1,15 @@
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
-use windows::core::{Interface, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, MAX_PATH};
 use windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW;
 use windows::Win32::System::Com::{
-    CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ,
+    CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM_READ,
 };
 use windows::Win32::System::ProcessStatus::{EnumProcesses, GetModuleFileNameExW};
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ};
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+use windows::core::{Interface, PCWSTR};
 
 use crate::protocol::{AppEntry, Window};
 use crate::winutil;
@@ -85,7 +85,8 @@ impl EncodeWideNul for std::ffi::OsStr {
 fn running_exe_paths() -> Vec<String> {
     let mut pids = vec![0u32; 2048];
     let mut needed = 0u32;
-    let out = unsafe {
+
+    unsafe {
         if EnumProcesses(
             pids.as_mut_ptr(),
             (pids.len() * std::mem::size_of::<u32>()) as u32,
@@ -111,8 +112,7 @@ fn running_exe_paths() -> Vec<String> {
             }
         }
         paths
-    };
-    out
+    }
 }
 
 fn display_name(target: &str, lnk: &Path) -> String {

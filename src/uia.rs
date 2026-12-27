@@ -3,10 +3,10 @@ use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use windows::core::{Interface, BSTR, VARIANT};
 use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::*;
+use windows::core::{BSTR, Interface, VARIANT};
 
 use crate::tree::{self, Fetch, Node, Rect};
 use crate::winutil;
@@ -49,10 +49,10 @@ struct Registry {
 
 impl Registry {
     fn forget_place(&mut self, place: Option<Place>, index: usize) {
-        if let Some(p) = place {
-            if self.by_place.get(&p) == Some(&index) {
-                self.by_place.remove(&p);
-            }
+        if let Some(p) = place
+            && self.by_place.get(&p) == Some(&index)
+        {
+            self.by_place.remove(&p);
         }
     }
 }
@@ -249,10 +249,10 @@ pub fn register(hwnd: i64, n: &Node) -> usize {
                 continue;
             };
             r.forget_place(gone.place(), old);
-            if let Some(k) = gone.key {
-                if r.by_id.get(&k) == Some(&old) {
-                    r.by_id.remove(&k);
-                }
+            if let Some(k) = gone.key
+                && r.by_id.get(&k) == Some(&old)
+            {
+                r.by_id.remove(&k);
             }
         }
         index
@@ -285,11 +285,7 @@ impl Live {
                 rect.2.min(w.2),
                 rect.3.min(w.3),
             );
-            if r.2 > r.0 && r.3 > r.1 {
-                r
-            } else {
-                rect
-            }
+            if r.2 > r.0 && r.3 > r.1 { r } else { rect }
         } else {
             rect
         };
@@ -339,7 +335,7 @@ pub fn resolve(index: usize) -> Result<Live, String> {
     let fresh = match unsafe { elem.BuildUpdatedCache(&one) } {
         Ok(f) if not_null(&f) => tree::read_node(&f, 0),
         Err(e) if e.code().0 == UIA_TIMEOUT => {
-            return Err("the app did not answer in time; wait and try again".into())
+            return Err("the app did not answer in time; wait and try again".into());
         }
         _ => {
             // Apps often rebuild a control in place. Accept its replacement only when
@@ -633,15 +629,13 @@ fn need_enabled(index: usize, live: &Live) -> Result<(), String> {
 pub fn prepare_click(index: usize) -> Result<Option<(i32, i32)>, String> {
     let mut live = resolve(index)?;
     need_enabled(index, &live)?;
-    if live.point().is_none() {
-        if let Some(p) =
+    if live.point().is_none()
+        && let Some(p) =
             pattern::<IUIAutomationScrollItemPattern>(&live.elem, UIA_ScrollItemPatternId)
-        {
-            if unsafe { p.ScrollIntoView() }.is_ok() {
-                std::thread::sleep(std::time::Duration::from_millis(80));
-                live = resolve(index)?;
-            }
-        }
+        && unsafe { p.ScrollIntoView() }.is_ok()
+    {
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        live = resolve(index)?;
     }
     unsafe {
         let _ = live.elem.SetFocus();
@@ -877,9 +871,11 @@ mod tests {
 
     #[test]
     fn unknown_index_is_an_error() {
-        assert!(resolve(usize::MAX)
-            .err()
-            .unwrap()
-            .contains("unknown element_index"));
+        assert!(
+            resolve(usize::MAX)
+                .err()
+                .unwrap()
+                .contains("unknown element_index")
+        );
     }
 }

@@ -4,7 +4,7 @@ pub mod ocr;
 use crate::capture::Bitmap;
 use image::RgbaImage;
 use ncc::Gray;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const MAX_MATCHES: usize = 50;
 

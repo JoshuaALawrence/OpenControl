@@ -10,12 +10,12 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use windows::core::{BSTR, VARIANT};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::SAFEARRAY;
 use windows::Win32::UI::Accessibility::*;
+use windows::core::{BSTR, VARIANT};
 
-use crate::uia::{automation, control_type_name, not_null, register, UIA_TIMEOUT};
+use crate::uia::{UIA_TIMEOUT, automation, control_type_name, not_null, register};
 use crate::winutil;
 
 pub type Rect = (i32, i32, i32, i32);
