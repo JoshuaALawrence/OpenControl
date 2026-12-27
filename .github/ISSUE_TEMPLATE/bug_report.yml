@@ -65,7 +65,7 @@ body:
     attributes:
       label: Version
       description: Release version, commit SHA, or `main`.
-      placeholder: v0.1.0
+      placeholder: v0.2.0
     validations:
       required: true
   - type: textarea

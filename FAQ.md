@@ -48,11 +48,11 @@ No. Just restart your MCP client (Claude Desktop, VS Code, Cursor, etc.).
 
 ### What can OpenControl do?
 
-Take screenshots, click, type, read text, manage windows, run commands, and much more. See [README.md](./README.md#tools-32-total) for full list.
+Take screenshots, click, type, read text, manage windows, run commands, and much more. See [README.md](./README.md#tool-catalog) for full list.
 
 ### Can OpenControl record videos?
 
-Not yet. It can take individual screenshots. Full video recording is on the [roadmap](./README.md#roadmap).
+No. It takes individual screenshots.
 
 ### Can I use OpenControl with ChatGPT?
 
@@ -63,7 +63,7 @@ Not directly (ChatGPT doesn't support MCP yet). But you can:
 
 ### Does OpenControl work on Mac/Linux?
 
-Not yet. Windows only for now. [Roadmap](./README.md#roadmap) includes future ports.
+No. Windows only.
 
 ### Can OpenControl access network resources?
 
@@ -141,7 +141,9 @@ Binary at `target/release/OpenControl.exe`. Same code, built by you.
 
 ### Does it log my actions?
 
-No. OpenControl does not retain screenshots, keystrokes, or actions by default.
+No. OpenControl writes no screenshots, keystrokes, or actions to disk unless a tool is asked to save a file.
+Control lists, window pictures and recognized text stay in memory for about a minute after use, so that repeated
+reads are fast.
 
 Your client (Claude Desktop, VS Code, etc.) may log based on their settings.
 
@@ -182,19 +184,24 @@ Normal for unsigned binaries. Click "Run anyway".
 
 ### Why are screenshots slow?
 
-Screenshots encode as JPEG/PNG which takes time. Expected:
-- Full 4K screenshot: 300-500ms
-- 1080p: 150-300ms
-- Smaller region: 50-100ms
+The first picture of a window takes about 50 ms, since Windows has to start capturing it. Later pictures of the
+same window take 3 to 6 ms. If yours are much slower, see
+[TROUBLESHOOTING.md](./TROUBLESHOOTING.md#takes-too-long-to-take-a-screenshot).
 
-**Tip:** Ask for specific regions instead of full screen.
+### Why is the first look at a window slower?
 
-### Why is OCR slow on first run?
+The application itself has to describe its controls, which takes 0.1 to 0.5 s. While nothing changes in the
+window, further looks answer in under 10 ms.
 
-Windows.Media.Ocr loads language pack on first use (5-10s). Subsequent calls are fast (1-2s).
+### How fast is OCR?
+
+About 80 ms for a new 1080p picture and 100 ms for 4K on an i9-12900K. Parts of the screen that did not change are
+not read again. The very first call also loads the Windows language pack.
 
 ### How can I make it faster?
 
+- Use `act` to run several steps in one call
+- Set `OPENCONTROL_TOOLS=core` for a shorter tool list
 - Request smaller screenshots (specify max width)
 - Use `observe` for UI automation (faster than screenshots)
 - Run as Administrator (fewer permission checks)
@@ -276,6 +283,6 @@ Should work, but not officially tested. Report issues if you try.
 
 ---
 
-**Last updated:** 2026-06-10
+**Last updated:** 2026-12-27
 
 Have a suggestion to improve this FAQ? [Edit on GitHub](https://github.com/joshuaalawrence/opencontrol/blob/main/FAQ.md)

@@ -255,7 +255,7 @@ If something isn't working, check the Output panel for diagnostics:
 - Review [QUICKSTART.md](../../QUICKSTART.md)
 - Check [TROUBLESHOOTING.md](../../TROUBLESHOOTING.md)
 - See [VS Code Docs](https://code.visualstudio.com/docs)
-- File issue on [GitHub](https://github.com/yourusername/computer-use/issues)
+- File issue on [GitHub](https://github.com/JoshuaALawrence/OpenControl/issues)
 
 ## Next Steps
 

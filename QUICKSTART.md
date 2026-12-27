@@ -8,20 +8,20 @@ Get your AI controlling your computer in **two minutes**.
 
 ```powershell
 # Download and run
-curl -o Install.ps1 https://raw.githubusercontent.com/yourusername/computer-use/main/Install.ps1
+curl -o Install.ps1 https://raw.githubusercontent.com/JoshuaALawrence/OpenControl/main/Install.ps1
 .\Install.ps1
 ```
 
 **What it does:**
 
-- ✓ Downloads OpenControl (~4.6 MB)
+- ✓ Downloads OpenControl (~4.9 MB)
 - ✓ Installs to `Program Files\OpenControl`
 - ✓ Automatically configures your MCP clients
 - ✓ Restarts applications (Claude Desktop, VS Code, Cursor)
 
 ### Option 2: Manual Installation
 
-1. **Download** `OpenControl.exe` from [releases](https://github.com/yourusername/computer-use/releases)
+1. **Download** `OpenControl.exe` from [releases](https://github.com/JoshuaALawrence/OpenControl/releases)
 2. **Place** in `C:\Program Files\OpenControl\`
 3. **Follow setup below** for your client
 
@@ -286,7 +286,7 @@ Matching windows are blacked out (or blurred) in every capture before it reaches
 ## Still Stuck?
 
 1. Check [TROUBLESHOOTING.md](./TROUBLESHOOTING.md)
-2. Search [GitHub Issues](https://github.com/yourusername/computer-use/issues)
+2. Search [GitHub Issues](https://github.com/JoshuaALawrence/OpenControl/issues)
 3. File new issue with:
    - Windows version (run `winver`)
    - Which client (Claude, VS Code, Cursor)
@@ -295,7 +295,7 @@ Matching windows are blacked out (or blurred) in every capture before it reaches
 
 ## Feedback
 
-Have ideas to make setup easier? [Open an issue](https://github.com/yourusername/computer-use/issues/new)!
+Have ideas to make setup easier? [Open an issue](https://github.com/JoshuaALawrence/OpenControl/issues/new)!
 
 ---
 

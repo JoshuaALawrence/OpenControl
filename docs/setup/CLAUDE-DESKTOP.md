@@ -159,7 +159,7 @@ The binary isn't installed. Run installer first:
 .\Install.ps1
 ```
 
-Or manually download from [GitHub Releases](https://github.com/yourusername/computer-use/releases) and place at:
+Or manually download from [GitHub Releases](https://github.com/JoshuaALawrence/OpenControl/releases) and place at:
 
 ```
 C:\Program Files\OpenControl\OpenControl.exe
@@ -192,7 +192,7 @@ You may have opened the wrong file. Make sure you opened:
 
 - Review [QUICKSTART.md](../../QUICKSTART.md)
 - Check [TROUBLESHOOTING.md](../../TROUBLESHOOTING.md)
-- File issue on [GitHub](https://github.com/yourusername/computer-use/issues)
+- File issue on [GitHub](https://github.com/JoshuaALawrence/OpenControl/issues)
 
 ## Next Steps
 

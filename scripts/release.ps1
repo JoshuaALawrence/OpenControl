@@ -171,8 +171,8 @@ if ($DryRun) {
     Write-Host "     - Build the release binary"
     Write-Host "     - Create a GitHub Release"
     Write-Host "     - Upload OpenControl.exe as release asset"
-    Write-Host "  2. Monitor: https://github.com/yourusername/computer-use/actions"
-    Write-Host "  3. Verify release: https://github.com/yourusername/computer-use/releases/tag/$tag"
+    Write-Host "  2. Monitor: https://github.com/JoshuaALawrence/OpenControl/actions"
+    Write-Host "  3. Verify release: https://github.com/JoshuaALawrence/OpenControl/releases/tag/$tag"
 }
 
 if ($DryRun) {

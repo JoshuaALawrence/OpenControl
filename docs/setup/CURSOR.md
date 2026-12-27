@@ -222,7 +222,7 @@ You can also use OpenControl in Cursor's Composer for complex automations:
 - Review [QUICKSTART.md](../../QUICKSTART.md)
 - Check [TROUBLESHOOTING.md](../../TROUBLESHOOTING.md)
 - See [Cursor Docs](https://docs.cursor.com)
-- File issue on [GitHub](https://github.com/yourusername/computer-use/issues)
+- File issue on [GitHub](https://github.com/JoshuaALawrence/OpenControl/issues)
 
 ## Next Steps
 

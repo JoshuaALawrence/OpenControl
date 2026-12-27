@@ -46,7 +46,7 @@ QUICKSTART:
   .\Install.ps1 -Uninstall    - Remove OpenControl
 
 WHAT GETS INSTALLED:
-  • OpenControl.exe (2 MB, no dependencies)
+  • OpenControl.exe (about 5 MB, no dependencies)
   • Configuration files for your MCP clients
   • Uninstaller for easy removal
 

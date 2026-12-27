@@ -239,9 +239,9 @@ Tests MCP protocol compliance with Python client.
 
 ### CI/CD Status & Artifacts
 
-- **Actions Dashboard**: <https://github.com/yourusername/computer-use/actions>
+- **Actions Dashboard**: <https://github.com/JoshuaALawrence/OpenControl/actions>
 - **Artifacts**: Uploaded for each successful build (7 day retention)
-- **Releases**: <https://github.com/yourusername/computer-use/releases>
+- **Releases**: <https://github.com/JoshuaALawrence/OpenControl/releases>
 
 ## Release Process
 
@@ -283,10 +283,10 @@ git push origin v0.2.0
 
 ```powershell
 # Check build status
-# https://github.com/yourusername/computer-use/actions
+# https://github.com/JoshuaALawrence/OpenControl/actions
 
 # Verify release
-# https://github.com/yourusername/computer-use/releases/tag/v0.2.0
+# https://github.com/JoshuaALawrence/OpenControl/releases/tag/v0.2.0
 
 # Download and test binary
 # (Windows will warn it's unsigned; dismiss to run)

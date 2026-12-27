@@ -38,7 +38,7 @@ Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
 2. Wait 1 minute
 3. Try again: `.\Install.ps1`
 
-**Alternative:** Download manually from [GitHub Releases](https://github.com/yourusername/computer-use/releases), then place `OpenControl.exe` in `C:\Program Files\OpenControl\`
+**Alternative:** Download manually from [GitHub Releases](https://github.com/JoshuaALawrence/OpenControl/releases), then place `OpenControl.exe` in `C:\Program Files\OpenControl\`
 
 ### Installation hangs during download
 
@@ -364,9 +364,8 @@ Then restart Cursor.
    Instead of whole screen.
 
 2. **Install language pack:**
-   - First time OCR uses language, it must load
-   - This is slower (5-10s)
-   - Second time is faster (1-2s)
+   - First time OCR uses language, it must load, so the first call is slower
+   - After that a full screen takes about 0.1 s
 
 3. **Check CPU usage:**
    - Task Manager (Ctrl+Shift+Esc)
@@ -505,7 +504,7 @@ C:\Program Files\OpenControl\OpenControl.exe
 
 ## Still Stuck?
 
-1. **Search issues:** https://github.com/yourusername/computer-use/issues
+1. **Search issues:** https://github.com/JoshuaALawrence/OpenControl/issues
 2. **File new issue** with:
    - Windows version: `winver`
    - Which client (Claude, VS Code, Cursor)

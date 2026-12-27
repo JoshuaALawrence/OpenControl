@@ -24,7 +24,7 @@ This guide covers local development, testing, and release workflows for OpenCont
 cargo build --release
 ```
 
-Output: `target/release/OpenControl.exe` (~4.6 MB)
+Output: `target/release/OpenControl.exe` (~4.9 MB)
 
 ### Test
 
@@ -208,8 +208,8 @@ git push origin v0.2.0
 
 ### Verify Release
 
-1. Monitor: https://github.com/yourusername/computer-use/actions
-2. Once complete, check: https://github.com/yourusername/computer-use/releases/tag/v0.2.0
+1. Monitor: https://github.com/JoshuaALawrence/OpenControl/actions
+2. Once complete, check: https://github.com/JoshuaALawrence/OpenControl/releases/tag/v0.2.0
 3. Download and verify `OpenControl.exe`
 
 ## Version Management
@@ -283,7 +283,7 @@ codegen-units = 1  # Single codegen unit for better optimization
 strip = true     # Strip debug symbols
 ```
 
-Current size: ~4.6 MB
+Current size: ~4.9 MB
 
 ## Troubleshooting
 

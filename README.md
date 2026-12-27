@@ -82,6 +82,11 @@ flowchart LR
 - **Windows 10 or 11** (64-bit). The server uses Win32 and WinRT APIs and builds on Windows.
 - **Rust 1.88+** (stable toolchain). [Install via rustup](https://rustup.rs/).
 
+### Download
+
+Get `OpenControl.exe` from the [latest release](https://github.com/JoshuaALawrence/OpenControl/releases/latest),
+or build it yourself.
+
 ### Build
 
 ```powershell
@@ -355,8 +360,9 @@ flowchart TD
 ```
 
 Everything that touches UI Automation, capture, or input is funneled through a **single STA COM
-worker thread**, so the indexed-element registry stays consistent across calls and there is no
-cross-thread COM marshaling to fight. The async MCP surface sits on Tokio in front of it.
+worker thread**, so the indexed-element registry stays consistent across calls. A background reader keeps
+copies of the control lists of windows in use, and OCR and image search have their own thread pool.
+The async MCP surface sits on Tokio in front of it.
 
 | Path | Role |
 | --- | --- |
