@@ -1,9 +1,13 @@
+mod coarse;
+mod fft;
 mod ncc;
 pub mod ocr;
+mod pool;
+mod simd;
 
 use crate::capture::Bitmap;
 use image::RgbaImage;
-use ncc::Gray;
+use ncc::{Gray, Scene};
 use serde_json::{Value, json};
 
 const MAX_MATCHES: usize = 50;
@@ -30,7 +34,7 @@ pub fn find_template(
     threshold: f32,
     all_matches: bool,
 ) -> Result<Value, String> {
-    let scene = Gray::from_rgba(
+    let scene = Scene::new(
         &haystack.rgba,
         haystack.width.max(0) as usize,
         haystack.height.max(0) as usize,
@@ -49,7 +53,7 @@ pub fn find_template(
         }));
     }
 
-    let mut hits = ncc::search(&scene, &tmpl, threshold as f64, !all_matches);
+    let mut hits = ncc::search(scene, &tmpl, threshold as f64, !all_matches);
     if all_matches {
         hits = ncc::suppress(&hits, tw, th, MAX_MATCHES);
     }

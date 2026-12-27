@@ -1,20 +1,30 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
+
 use serde_json::{Value, json};
 use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::{OcrEngine, OcrResult};
 use windows::Security::Cryptography::CryptographicBuffer;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 
+use super::pool;
 use crate::capture::Bitmap;
 
 /// Doubling lets the engine read 10-12 px UI text it otherwise garbles. Read in parallel
 /// bands, captures up to this many pixels take no longer than one plain pass did.
 const UPSCALE_MAX_PIXELS: usize = 1920 * 1200;
 /// The engine is single-threaded, so tall captures are read as horizontal bands at once.
-const MAX_BANDS: usize = 4;
-const MIN_BAND_HEIGHT: usize = 200;
+const MAX_BANDS: usize = 16;
+const MIN_BAND_HEIGHT: usize = 64;
 /// Overlap of neighbouring tiles: a text line, or a long word, always fits in one of them.
 const OVERLAP_Y: usize = 80;
 const OVERLAP_X: usize = 400;
+/// Tiles read this recently are not read again while their pixels stay the same.
+const KEEP: Duration = Duration::from_secs(60);
+const KEEP_BYTES: usize = 16 << 20;
 
 /// Recognize text in an already-captured bitmap. `origin_x/origin_y` of the
 /// bitmap map word boxes back to absolute screen coordinates. Each word carries the
@@ -25,7 +35,7 @@ pub fn recognize_bitmap(bm: Bitmap) -> Result<Value, String> {
     }
     let max = OcrEngine::MaxImageDimension().unwrap_or(2600) as usize;
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-    recognize_with(&bm, max, threads.min(MAX_BANDS), run_engine)
+    recognize_with(&bm, max, threads.min(MAX_BANDS), &SEEN, run_engine)
 }
 
 /// Grayscale 8-bit pixels: a quarter of the data of BGRA, same accuracy, less time.
@@ -36,30 +46,18 @@ struct Plane {
 }
 
 impl Plane {
-    fn from_bitmap(bm: &Bitmap) -> Result<Plane, String> {
-        let (w, h) = (bm.width as usize, bm.height as usize);
-        if bm.rgba.len() < w * h * 4 {
-            return Err("captured pixels are incomplete".into());
+    fn cut(bm: &Bitmap, x: &Tile, y: &Tile) -> Plane {
+        let width = bm.width as usize;
+        let (w, h) = (x.end - x.start, y.end - y.start);
+        let mut px = vec![0; w * h];
+        for (r, out) in (y.start..y.end).zip(px.chunks_exact_mut(w)) {
+            let (row, _) = bm.rgba[(r * width + x.start) * 4..(r * width + x.end) * 4].as_chunks();
+            for (out, [r, g, b, _]) in out.iter_mut().zip(row) {
+                let sum = 77 * u16::from(*r) + 150 * u16::from(*g) + 29 * u16::from(*b);
+                *out = (sum >> 8) as u8;
+            }
         }
-        let px = bm
-            .rgba
-            .chunks_exact(4)
-            .take(w * h)
-            .map(|p| ((77 * p[0] as u32 + 150 * p[1] as u32 + 29 * p[2] as u32) >> 8) as u8)
-            .collect();
-        Ok(Plane { px, w, h })
-    }
-
-    fn crop(&self, x: &Tile, y: &Tile) -> Plane {
-        let px = (y.start..y.end)
-            .flat_map(|r| &self.px[r * self.w + x.start..r * self.w + x.end])
-            .copied()
-            .collect();
-        Plane {
-            px,
-            w: x.end - x.start,
-            h: y.end - y.start,
-        }
+        Plane { px, w, h }
     }
 
     /// Catmull-Rom enlargement by exactly two.
@@ -145,6 +143,7 @@ fn tiles(len: usize, max: usize, wanted: usize, overlap: usize) -> Vec<Tile> {
         .collect()
 }
 
+#[derive(Clone)]
 struct Word {
     text: String,
     x: f32,
@@ -155,20 +154,95 @@ struct Word {
 
 type Lines = Vec<Vec<Word>>;
 
+struct Read {
+    double: bool,
+    plane: Arc<Plane>,
+    lines: Lines,
+    used: Instant,
+}
+
+/// Tiles that were read before, newest last.
+#[derive(Default)]
+struct Seen(Mutex<Vec<Read>>);
+
+static SEEN: LazyLock<Seen> = LazyLock::new(Default::default);
+
+impl Seen {
+    fn all(&self) -> MutexGuard<'_, Vec<Read>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn find(&self, plane: &Plane, double: bool) -> Option<Lines> {
+        // Compared without the lock, as several tiles are looked up at once.
+        let alike: Vec<Arc<Plane>> = self
+            .all()
+            .iter()
+            .filter(|r| r.double == double && (r.plane.w, r.plane.h) == (plane.w, plane.h))
+            .map(|r| r.plane.clone())
+            .collect();
+        let same = alike.iter().find(|p| p.px == plane.px)?;
+        let mut all = self.all();
+        let i = all.iter().position(|r| Arc::ptr_eq(&r.plane, same))?;
+        let mut hit = all.remove(i);
+        hit.used = Instant::now();
+        let lines = hit.lines.clone();
+        all.push(hit);
+        Some(lines)
+    }
+
+    fn keep(&self, plane: Plane, double: bool, lines: Lines) {
+        self.all().push(Read {
+            double,
+            plane: Arc::new(plane),
+            lines,
+            used: Instant::now(),
+        });
+        self.drop_old(KEEP);
+    }
+
+    /// Returns whether nothing is left.
+    fn drop_old(&self, limit: Duration) -> bool {
+        let mut all = self.all();
+        let mut room = KEEP_BYTES;
+        let mut fits = |r: &Read| {
+            let bytes = r.plane.px.len();
+            let fits = r.used.elapsed() < limit && bytes <= room;
+            room = room.saturating_sub(bytes);
+            fits
+        };
+        let kept = all.iter().rev().take_while(|r| fits(r)).count();
+        let old = all.len() - kept;
+        all.drain(..old);
+        all.is_empty()
+    }
+}
+
+/// Forget the text of tiles not seen for a while; returns whether nothing is left.
+pub fn release() -> bool {
+    SEEN.drop_old(KEEP)
+}
+
 /// Read one tile and map its words back to bitmap pixels.
 fn read_tile(
-    plane: &Plane,
+    bm: &Bitmap,
     tx: &Tile,
     ty: &Tile,
     double: bool,
+    seen: &Seen,
     engine: impl Fn(&[u8], usize, usize) -> Result<Lines, String>,
 ) -> Result<Lines, String> {
-    let mut part = plane.crop(tx, ty);
-    if double {
-        part = part.doubled();
-    }
+    let part = Plane::cut(bm, tx, ty);
     let scale = if double { 0.5 } else { 1.0 };
-    let mut lines = engine(&part.px, part.w, part.h)?;
+    let mut lines = match seen.find(&part, double) {
+        Some(lines) => lines,
+        None => {
+            let large = double.then(|| part.doubled());
+            let input = large.as_ref().unwrap_or(&part);
+            let lines = engine(&input.px, input.w, input.h)?;
+            seen.keep(part, double, lines.clone());
+            lines
+        }
+    };
     for line in &mut lines {
         for word in line.iter_mut() {
             word.x = word.x * scale + tx.start as f32;
@@ -191,42 +265,53 @@ fn recognize_with(
     bm: &Bitmap,
     max: usize,
     threads: usize,
+    seen: &Seen,
     engine: impl Fn(&[u8], usize, usize) -> Result<Lines, String> + Sync,
 ) -> Result<Value, String> {
-    let plane = Plane::from_bitmap(bm)?;
-    let double = plane.w * plane.h <= UPSCALE_MAX_PIXELS && plane.w.max(plane.h) * 2 <= max;
-    let wanted = (plane.h / MIN_BAND_HEIGHT).clamp(1, threads.max(1));
-    let rows = tiles(plane.h, max, wanted, OVERLAP_Y);
-    let cols = tiles(plane.w, max, 1, OVERLAP_X);
+    let (w, h) = (bm.width as usize, bm.height as usize);
+    if bm.rgba.len() < w * h * 4 {
+        return Err("captured pixels are incomplete".into());
+    }
+    let double = w * h <= UPSCALE_MAX_PIXELS && w.max(h) * 2 <= max;
+    let wanted = (h / MIN_BAND_HEIGHT).clamp(1, threads.max(1));
+    let rows = tiles(h, max, wanted, OVERLAP_Y);
+    let cols = tiles(w, max, 1, OVERLAP_X);
     let jobs: Vec<(&Tile, &Tile)> = rows
         .iter()
         .flat_map(|ty| cols.iter().map(move |tx| (tx, ty)))
         .collect();
 
+    let next = AtomicUsize::new(0);
+    let results: Vec<OnceLock<Result<Lines, String>>> =
+        jobs.iter().map(|_| OnceLock::new()).collect();
+    // On the pool's threads only: blocking on the engine would deadlock an STA thread.
+    pool::run(threads.min(jobs.len()), false, &|| {
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some((tx, ty)) = jobs.get(i) else { return };
+            let _ = results[i].set(read_tile(bm, tx, ty, double, seen, &engine));
+        }
+    })?;
+
     let mut lines: Lines = Vec::new();
-    for group in jobs.chunks(threads.max(1)) {
-        // The engine runs on MTA threads: blocking on its result would deadlock an STA one.
-        let results: Vec<Result<Lines, String>> = std::thread::scope(|s| {
-            let handles: Vec<_> = group
-                .iter()
-                .map(|(tx, ty)| s.spawn(|| read_tile(&plane, tx, ty, double, &engine)))
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| {
-                    h.join()
-                        .unwrap_or_else(|_| Err("ocr thread panicked".into()))
-                })
-                .collect()
-        });
-        for result in results {
-            for mut line in result? {
-                if jobs.len() > 1 {
-                    line.retain(|w| !lines.iter().flatten().any(|seen| same_word(seen, w)));
+    let mut places: HashMap<String, Vec<(f32, f32)>> = HashMap::new();
+    for result in results {
+        let result = result.into_inner();
+        for mut line in result.unwrap_or_else(|| Err("a part was not read".into()))? {
+            if jobs.len() > 1 {
+                // Neighbouring tiles may both have read it.
+                line.retain(|w| {
+                    !places.get(&w.text).is_some_and(|p| {
+                        p.iter()
+                            .any(|p| (p.0 - w.x).abs() < 4.0 && (p.1 - w.y).abs() < 4.0)
+                    })
+                });
+                for w in &line {
+                    places.entry(w.text.clone()).or_default().push((w.x, w.y));
                 }
-                if !line.is_empty() {
-                    lines.push(line);
-                }
+            }
+            if !line.is_empty() {
+                lines.push(line);
             }
         }
     }
@@ -256,10 +341,6 @@ fn recognize_with(
     }))
 }
 
-fn same_word(a: &Word, b: &Word) -> bool {
-    (a.x - b.x).abs() < 4.0 && (a.y - b.y).abs() < 4.0 && a.text == b.text
-}
-
 fn word_json(text: &str, x: i32, y: i32, w: i32, h: i32) -> Value {
     json!({
         "text": text,
@@ -269,11 +350,22 @@ fn word_json(text: &str, x: i32, y: i32, w: i32, h: i32) -> Value {
 }
 
 fn run_engine(gray: &[u8], w: usize, h: usize) -> Result<Lines, String> {
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    thread_local! {
+        // One engine refuses overlapping calls, and creating one takes a while.
+        static ENGINE: RefCell<Option<OcrEngine>> = const { RefCell::new(None) };
     }
-    let engine = OcrEngine::TryCreateFromUserProfileLanguages()
-        .map_err(|e| format!("OCR engine unavailable: {e}"))?;
+    let engine = match ENGINE.with_borrow(Clone::clone) {
+        Some(engine) => engine,
+        None => {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            }
+            let new = OcrEngine::TryCreateFromUserProfileLanguages()
+                .map_err(|e| format!("OCR engine unavailable: {e}"))?;
+            ENGINE.set(Some(new.clone()));
+            new
+        }
+    };
     let buffer = CryptographicBuffer::CreateFromByteArray(gray)
         .map_err(|e| format!("CreateFromByteArray failed: {e}"))?;
     let bitmap =
@@ -531,7 +623,7 @@ mod tests {
         }
         spots.sort_unstable();
         for (max, threads) in [(10000, 1), (10000, 4), (500, 3), (900, 2)] {
-            let got = recognize_with(&bm, max, threads, square_finder).unwrap();
+            let got = recognize_with(&bm, max, threads, &Seen::default(), square_finder).unwrap();
             let mut seen: Vec<_> = got["words"]
                 .as_array()
                 .unwrap()
@@ -566,11 +658,41 @@ mod tests {
         for r in 20..30 {
             bm.rgba[(r * 100 + 40) * 4..(r * 100 + 50) * 4].fill(0);
         }
-        let got = recognize_with(&bm, 10000, 4, square_finder).unwrap();
+        let got = recognize_with(&bm, 10000, 4, &Seen::default(), square_finder).unwrap();
         let word = &got["words"][0];
         assert_eq!(word["text"], "20x20");
         assert_eq!((&word["x"], &word["y"]), (&json!(1040), &json!(20)));
         assert_eq!((&word["width"], &word["line"]), (&json!(10), &json!(0)));
+    }
+
+    #[test]
+    fn only_changed_parts_are_read_again() {
+        let (seen, runs) = (Seen::default(), AtomicUsize::new(0));
+        let mut bm = Bitmap {
+            rgba: vec![255; 400 * 960 * 4],
+            width: 400,
+            height: 960,
+            origin_x: 0,
+            origin_y: 0,
+        };
+        let read = |bm: &Bitmap| {
+            runs.store(0, Ordering::Relaxed);
+            let out = recognize_with(bm, 10000, 4, &seen, |_, _, _| {
+                runs.fetch_add(1, Ordering::Relaxed);
+                Ok(vec![])
+            });
+            assert!(out.is_ok());
+            runs.load(Ordering::Relaxed)
+        };
+        // The two middle bands look the same, and may both start before one is done.
+        assert!(read(&bm) >= 1);
+        assert_eq!(read(&bm), 0);
+        bm.rgba[20 * 400 * 4] = 0;
+        assert_eq!(read(&bm), 1);
+        assert_eq!(read(&bm), 0);
+        assert!(!seen.drop_old(KEEP));
+        assert!(seen.drop_old(Duration::ZERO));
+        assert!(read(&bm) >= 1);
     }
 
     #[test]
