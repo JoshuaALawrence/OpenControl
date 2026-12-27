@@ -17,7 +17,12 @@ use windows::core::{Error, PWSTR, Result};
 pub(crate) fn encode(img: &RgbaImage, quality: u8) -> Result<Vec<u8>> {
     let (w, h) = img.dimensions();
     let mut bgr = vec![0u8; img.as_raw().len() / 4 * 3];
-    for (d, s) in bgr.chunks_exact_mut(3).zip(img.as_raw().chunks_exact(4)) {
+    for (d, s) in bgr
+        .as_chunks_mut::<3>()
+        .0
+        .iter_mut()
+        .zip(img.as_raw().as_chunks::<4>().0.iter())
+    {
         d.copy_from_slice(&[s[2], s[1], s[0]]);
     }
     let missing = || Error::from(E_FAIL);

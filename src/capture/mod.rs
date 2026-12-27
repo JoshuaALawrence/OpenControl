@@ -72,7 +72,12 @@ fn rows_to_rgba(bgra: &[u8], pitch: usize, w: usize, h: usize) -> Vec<u8> {
         for (dst, src) in rgba.chunks_mut(band * w * 4).zip(bgra.chunks(band * pitch)) {
             s.spawn(move || {
                 for (dst, src) in dst.chunks_exact_mut(w * 4).zip(src.chunks(pitch)) {
-                    for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+                    for (d, s) in dst
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(src.as_chunks::<4>().0.iter())
+                    {
                         let v = u32::from_le_bytes([s[0], s[1], s[2], s[3]]);
                         let v = (v & 0xff00) | (v >> 16 & 0xff) | (v & 0xff) << 16 | 0xff00_0000;
                         d.copy_from_slice(&v.to_le_bytes());

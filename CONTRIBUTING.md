@@ -14,7 +14,7 @@ Thanks for helping improve OpenControl. This project is a Windows-native Rust MC
 Requirements:
 
 - Windows 10 or 11, 64-bit
-- Rust stable 1.88 or newer
+- Rust stable 1.95 or newer
 - Git
 - Python 3.9 or newer for optional MCP client tests
 

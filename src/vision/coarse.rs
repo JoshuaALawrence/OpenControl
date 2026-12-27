@@ -242,7 +242,9 @@ impl Model {
             norms.push(energy);
         }
         self.pair_norm = norms
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|p| (p[0] + p[1]).sqrt())
             .fold(0.0, f64::max);
         (self.k, self.across, self.down, self.stride) = (k, across, down, stride);
@@ -515,7 +517,7 @@ impl Search<'_> {
                 let new = found.len() - before;
                 let left = self
                     .left
-                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                         Some(n.saturating_sub(new))
                     });
                 if left.is_ok_and(|n| n <= new) {
@@ -560,7 +562,11 @@ impl Search<'_> {
                 let old = y.checked_sub(m.down).map(row);
                 l.stats.slide::<S>(row(y), old);
                 let (mut sum, mut sq) = (S::dsplat(0.0), S::dsplat(0.0));
-                for v in tile.px[y * tile.stride..][..tile.cols].chunks_exact(8) {
+                for v in tile.px[y * tile.stride..][..tile.cols]
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                {
                     let v = S::widen(S::load(v.as_ptr()));
                     sum = S::dadd(sum, v);
                     sq = S::dadd(sq, S::dmul(v, v));
@@ -630,7 +636,7 @@ impl Search<'_> {
                     *total += lanes.iter().sum::<f64>();
                 }
             }
-            for (p, &t) in px[whole * 4..].chunks_exact(4).zip(&dev[whole..]) {
+            for (p, &t) in px[whole * 4..].as_chunks::<4>().0.iter().zip(&dev[whole..]) {
                 let v = 299 * p[0] as i32 + 587 * p[1] as i32 + 114 * p[2] as i32 - 127_500;
                 let v = v as f64;
                 dot += v * t as f64;

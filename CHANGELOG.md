@@ -27,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An `[index]` stays with its control between calls. An index whose control is gone is refused
 - Default screenshots also respect the 1568-token limit, so a 16:9 screen becomes about 1456 x 819
 - Clicks and typing aimed at a blocked window are refused, and `get_pixel_color` respects redaction
-- Rust edition 2024, Rust 1.88 or newer; MCP library 3.17 and `windows` 0.101
+- Rust edition 2024, Rust 1.95 or newer; MCP library 3.17 and `windows` 0.101
 - The binary grew from 2.8 MB to 4.9 MB
 - Faster image search, scaling, JPEG encoding and OCR of large captures
 - Repeated trees, searches and pictures of an unchanged window answer in 0.5 to 9 ms. Windows in use are

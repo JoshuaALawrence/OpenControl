@@ -244,7 +244,7 @@ pub fn shrink(bm: &Bitmap, max_dimension: Option<u32>) -> Result<(RgbaImage, f64
 
 fn pixel_hash(bm: &Bitmap) -> u64 {
     let seed = (bm.width as u64) << 32 | bm.height as u64;
-    bm.rgba.chunks_exact(8).fold(seed, |h, c| {
+    bm.rgba.as_chunks::<8>().0.iter().fold(seed, |h, c| {
         let word = u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
         (h ^ word)
             .wrapping_mul(0x9E37_79B9_7F4A_7C15)

@@ -80,7 +80,7 @@ flowchart LR
 ### Requirements
 
 - **Windows 10 or 11** (64-bit). The server uses Win32 and WinRT APIs and builds on Windows.
-- **Rust 1.88+** (stable toolchain). [Install via rustup](https://rustup.rs/).
+- **Rust 1.95+** (stable toolchain). [Install via rustup](https://rustup.rs/).
 
 ### Download
 

@@ -4,7 +4,7 @@ This guide covers local development, testing, and release workflows for OpenCont
 
 ## Prerequisites
 
-- **Rust**: 1.88+ ([install](https://rustup.rs/))
+- **Rust**: 1.95+ ([install](https://rustup.rs/))
 - **Windows**: 10/11 (required for build)
 - **Git**: For version control and tagging
 - **Python**: 3.9+ (optional, for MCP test client)

@@ -80,10 +80,10 @@ pub(crate) fn shrink(img: &RgbaImage, nw: u32, nh: u32) -> RgbaImage {
                             *a += v as u16 * weight;
                         }
                     }
-                    for (px, col) in dst.chunks_exact_mut(4).zip(cols) {
+                    for (px, col) in dst.as_chunks_mut::<4>().0.iter_mut().zip(cols) {
                         let mut sum = [1u32 << 21; 4];
                         let from = &acc[col.start * 4..(col.start + col.weights.len()) * 4];
-                        for (p, &weight) in from.chunks_exact(4).zip(&col.weights) {
+                        for (p, &weight) in from.as_chunks::<4>().0.iter().zip(&col.weights) {
                             for c in 0..4 {
                                 sum[c] += p[c] as u32 * weight as u32;
                             }
@@ -137,7 +137,7 @@ pub(crate) fn thumbnail(rgba: &[u8], w: usize, h: usize, grid: usize) -> Option<
                             let (run, tail) = rest.split_at(parts.len() * 4);
                             rest = tail;
                             let (mut sum, mut next) = (0u32, 0u32);
-                            for (p, &part) in run.chunks_exact(4).zip(parts) {
+                            for (p, &part) in run.as_chunks::<4>().0.iter().zip(parts) {
                                 let v = p[0] as u32 + p[1] as u32 + p[2] as u32;
                                 sum += v;
                                 next += v * part as u32;

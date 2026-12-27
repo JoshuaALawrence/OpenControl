@@ -63,7 +63,9 @@ impl Gray {
     pub fn from_rgba(rgba: &[u8], w: usize, h: usize) -> Option<Gray> {
         let scene = Scene::new(rgba, w, h)?;
         let px = scene.rgba[..w * h * 4]
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|p| {
                 let v = 299 * p[0] as i32 + 587 * p[1] as i32 + 114 * p[2] as i32;
                 (v - 127_500) as f32
@@ -202,7 +204,7 @@ impl Bar {
     pub fn raise(&self, score: f64) {
         let _ = self
             .0
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
                 (score as f32 > f32::from_bits(old)).then(|| (score as f32).to_bits())
             });
     }
@@ -991,9 +993,14 @@ impl Search<'_> {
             }
         };
         let size = (g.tile_w, a.h.div_ceil(k), g.tile_w);
-        for (i, pair) in fft.out[..ways].chunks_exact_mut(2).enumerate() {
+        for (i, pair) in fft.out[..ways]
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
             let (one, two) = (tile(2 * i), tile(2 * i + 1));
-            let [first, second] = pair else { continue };
+            let [first, second] = pair;
             // SAFETY: as above.
             unsafe {
                 let s = &mut fft.scratch;
@@ -1055,7 +1062,7 @@ impl Search<'_> {
                 }
             }
             let bar = (self.bar.get() - SCORE_EPS) as f32;
-            for (x, bounds) in fft.bounds[..l.wide].chunks_exact(8).enumerate() {
+            for (x, bounds) in fft.bounds[..l.wide].as_chunks::<8>().0.iter().enumerate() {
                 let x = 8 * x;
                 // SAFETY: both hold eight elements; features as above.
                 let mut left = unsafe {
@@ -1172,7 +1179,7 @@ unsafe fn spread<S: Simd>(px: &[f32]) -> (f32, f64) {
     // SAFETY: the chunks and arrays hold eight elements.
     unsafe {
         let (mut sum, mut sq) = (S::dsplat(0.0), S::dsplat(0.0));
-        for v in px.chunks_exact(8) {
+        for v in px.as_chunks::<8>().0.iter() {
             let v = S::widen(S::load(v.as_ptr()));
             sum = S::dadd(sum, v);
             sq = S::dadd(sq, S::dmul(v, v));

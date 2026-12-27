@@ -211,7 +211,7 @@ impl Plan {
         unsafe { self.load::<S>(&mut s, a, b, 0.0) };
         let scale = 1.0 / (self.x.n * self.y.n) as f32;
         for strip in s.grid.chunks_exact_mut(self.strip) {
-            for v in strip.chunks_exact_mut(16).take(self.y.n) {
+            for v in strip.as_chunks_mut::<16>().0.iter_mut().take(self.y.n) {
                 for i in 0..8 {
                     v[i] *= scale;
                     v[i + 8] *= -scale;

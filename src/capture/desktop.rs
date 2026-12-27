@@ -463,7 +463,12 @@ pub fn scale_to(img: RgbaImage, max_dim: u32) -> (RgbaImage, f64) {
 
 fn to_rgb(img: &RgbaImage) -> Vec<u8> {
     let mut rgb = vec![0u8; img.as_raw().len() / 4 * 3];
-    for (d, s) in rgb.chunks_exact_mut(3).zip(img.as_raw().chunks_exact(4)) {
+    for (d, s) in rgb
+        .as_chunks_mut::<3>()
+        .0
+        .iter_mut()
+        .zip(img.as_raw().as_chunks::<4>().0.iter())
+    {
         d.copy_from_slice(&s[..3]);
     }
     rgb
