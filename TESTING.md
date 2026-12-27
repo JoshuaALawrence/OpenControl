@@ -65,6 +65,19 @@ Integration tests are in `tests/` directory and test MCP protocol end-to-end:
     `focus_window`/`observe` are refused, and `take_screenshot` still returns an
     image (Notepad redacted). Skips gracefully on a headless desktop.
 
+- **`tests/test_isolated.py`** — behaviour of every new and changed tool against small WinForms, WPF and
+  Edge test windows. `tests/isolated.py` starts it on a hidden Windows desktop, so it never touches
+  your mouse, focus or windows. That desktop has no screen and takes no real input.
+- **`tests/bench_isolated.py`** — times and sizes on the same test windows.
+- **`tests/real_input_test.py`** — real mouse, keyboard and Escape key. It takes over the desktop for a
+  short while and only runs with `--use-my-desktop`.
+
+```powershell
+py tests\isolated.py py tests\test_isolated.py --exe target\release\OpenControl.exe
+py tests\isolated.py py tests\bench_isolated.py --exe target\release\OpenControl.exe --out new.json
+py tests\real_input_test.py --use-my-desktop --exe target\release\OpenControl.exe
+```
+
 Run integration tests:
 
 ```powershell
@@ -376,5 +389,4 @@ For automated releases, configure:
 1. **First Release**: Run `.\scripts\release.ps1 -Version "0.2.0"`
 2. **Monitor**: Watch GitHub Actions build and release
 3. **Add Tests**: Expand coverage as new features are added
-4. **Optimize**: Add performance benchmarks
-5. **Document**: Keep CHANGELOG.md updated
+4. **Document**: Keep CHANGELOG.md updated

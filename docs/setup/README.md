@@ -35,7 +35,7 @@ Using a custom MCP host? Point it to:
 C:\Program Files\OpenControl\OpenControl.exe
 ```
 
-MCP protocol version: **2024-11-05**
+MCP protocol version: **2026-07-28**, and earlier versions through `initialize`
 
 ---
 

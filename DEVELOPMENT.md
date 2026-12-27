@@ -4,7 +4,7 @@ This guide covers local development, testing, and release workflows for OpenCont
 
 ## Prerequisites
 
-- **Rust**: 1.70+ ([install](https://rustup.rs/))
+- **Rust**: 1.88+ ([install](https://rustup.rs/))
 - **Windows**: 10/11 (required for build)
 - **Git**: For version control and tagging
 - **Python**: 3.9+ (optional, for MCP test client)
@@ -24,7 +24,7 @@ This guide covers local development, testing, and release workflows for OpenCont
 cargo build --release
 ```
 
-Output: `target/release/OpenControl.exe` (~2 MB)
+Output: `target/release/OpenControl.exe` (~4.6 MB)
 
 ### Test
 
@@ -271,13 +271,13 @@ The release build uses aggressive optimization:
 
 ```toml
 [profile.release]
-opt-level = "z"  # Optimize for size
+opt-level = "s"  # Small, but 1.5 to 2 times faster than "z" on image work
 lto = true       # Link-time optimization
 codegen-units = 1  # Single codegen unit for better optimization
 strip = true     # Strip debug symbols
 ```
 
-Current size: ~2 MB
+Current size: ~4.6 MB
 
 ## Troubleshooting
 

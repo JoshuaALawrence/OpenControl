@@ -6,14 +6,14 @@
 
 **Give any AI real hands on a Windows PC.**
 
-A single ~2 MB Rust binary that speaks the [Model Context Protocol](https://modelcontextprotocol.io).
-No Python. No browser driver. No cloud. Just **54 native tools** for seeing and controlling the desktop.
+A single ~4.6 MB Rust binary that speaks the [Model Context Protocol](https://modelcontextprotocol.io).
+No Python. No browser driver. No cloud. Just **56 native tools** for seeing and controlling the desktop.
 
-[![Rust](https://img.shields.io/badge/Rust-2021-CE412B?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org)
+[![Rust](https://img.shields.io/badge/Rust-2024-CE412B?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org)
 [![Windows](https://img.shields.io/badge/Windows-10%2F11-0078D6?style=flat-square&logo=windows&logoColor=white)](#requirements)
-[![MCP](https://img.shields.io/badge/MCP-2024--11--05-1675d6?style=flat-square)](https://modelcontextprotocol.io)
-[![Tools](https://img.shields.io/badge/tools-54-4CAF50?style=flat-square)](#tool-catalog)
-[![Binary](https://img.shields.io/badge/binary-~2_MB-4CAF50?style=flat-square)](#performance--footprint)
+[![MCP](https://img.shields.io/badge/MCP-2026--07--28-1675d6?style=flat-square)](https://modelcontextprotocol.io)
+[![Tools](https://img.shields.io/badge/tools-56-4CAF50?style=flat-square)](#tool-catalog)
+[![Binary](https://img.shields.io/badge/binary-~4.6_MB-4CAF50?style=flat-square)](#performance--footprint)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-1675d6?style=flat-square)](LICENSE)
 
 [Quick start](#quick-start) · [How it works](#how-it-works) · [Tools](#tool-catalog) · [Compare](#how-it-compares) · [Privacy](#privacy--app-blocking) · [Architecture](#architecture) · [Safety](#safety--control)
@@ -33,7 +33,7 @@ directly.
 
 ## Why OpenControl
 
-- **One binary, zero runtime dependencies.** A ~2 MB native executable. Nothing to `pip install`, no
+- **One binary, zero runtime dependencies.** A ~4.6 MB native executable. Nothing to `pip install`, no
   virtual environment, no Node modules. Build it once, copy it anywhere, run it.
 - **Sees like a human, acts like a program.** Every `observe` returns a *Set-of-Marks* screenshot
   (numbered boxes drawn over controls) **and** a compact UI Automation tree in which each control
@@ -43,14 +43,15 @@ directly.
   per-word boxes in screen coordinates, for canvases, games, and anything the accessibility tree misses.
 - **Accurate, DPI-aware capture.** Windows.Graphics.Capture and GDI with correct handling of
   multi-monitor layouts, display scaling, and negative coordinates.
-- **Fast where it counts.** Bulk UI Automation caching turns a 400-element tree from ~415 ms into
-  ~106 ms (about 4×). Screenshots default to JPEG capped at 1568 px so each step stays light on tokens.
+- **Light on tokens.** Trees list the controls you can see and can return only what changed.
+  Screenshots are JPEG, sized to what a Claude model really receives. `act` runs several steps in one
+  call and returns the settled result. Figures are in [Performance](#performance--footprint).
 - **You stay in control.** Press the physical **Escape** key at any moment to abort the in-flight
   action and signal the agent to stop.
 - **Block apps from the AI.** A user-owned blocklist (by exe name, path, window title, or class) keeps
   chosen apps private: matching windows are **redacted** from every screenshot and OCR result and
   **refused** for control. See [Privacy & app blocking](#privacy--app-blocking).
-- **54 native tools** spanning capture, mouse, keyboard, windows, accessibility, OCR, processes,
+- **56 native tools** spanning capture, mouse, keyboard, windows, accessibility, OCR, processes,
   clipboard, files, timing, and privacy.
 
 ## How it works
@@ -79,7 +80,7 @@ flowchart LR
 ### Requirements
 
 - **Windows 10 or 11** (64-bit). The server uses Win32 and WinRT APIs and builds on Windows.
-- **Rust 1.70+** (stable toolchain). [Install via rustup](https://rustup.rs/).
+- **Rust 1.88+** (stable toolchain). [Install via rustup](https://rustup.rs/).
 
 ### Build
 
@@ -89,7 +90,7 @@ cd OpenControl
 cargo build --release        # or: .\build.cmd release
 ```
 
-The result is a single self-contained binary at `target\release\OpenControl.exe` (~2 MB).
+The result is a single self-contained binary at `target\release\OpenControl.exe` (~4.6 MB).
 
 ### Register with your MCP host
 
@@ -121,6 +122,16 @@ The result is a single self-contained binary at `target\release\OpenControl.exe`
 More samples live in [examples/mcp.json](examples/mcp.json). After editing the config, fully restart
 the client so it relaunches the server.
 
+### Shorter tool list
+
+Some hosts send every tool description to the model on each request. `OPENCONTROL_TOOLS` limits what
+the server offers: `core` (13 tools, about 60% less text), `all` (default), or a list of tool names.
+Hidden tools are also refused.
+
+```json
+"env": { "OPENCONTROL_TOOLS": "core" }
+```
+
 ## Example prompts
 
 Once connected, hand the agent goals in plain language:
@@ -137,7 +148,7 @@ control has no accessibility data.
 
 ## Tool catalog
 
-54 tools, grouped by what they do. Coordinates are always **image-space** (origin at the top-left of
+56 tools, grouped by what they do. Coordinates are always **image-space** (origin at the top-left of
 the most recent screenshot) and are mapped back to physical pixels internally, so clicks stay accurate at
 any capture scale or DPI.
 
@@ -157,6 +168,7 @@ any capture scale or DPI.
 | Tool | Description |
 | --- | --- |
 | `observe` | **Primary tool.** Capture a window plus its indexed accessibility tree in one call (Set-of-Marks + actions per control). |
+| `act` | Run several steps on a window in one call (click, set a value, type, press keys, wait), then return what changed once it settles. Stops at the first failure. |
 | `click_element` | Click a control by its `[index]` (moves the real mouse, or invokes it if off-screen). |
 | `set_element_value` | Set an editable control's value via the ValuePattern. Faster and more reliable than typing. |
 | `invoke_element` | Invoke a control without the mouse: invoke, toggle, expand, collapse, select, or scroll. |
@@ -247,6 +259,7 @@ any capture scale or DPI.
 
 | Tool | Description |
 | --- | --- |
+| `wait_for` | Wait until a control, text or window appears or is gone, or until the window stops changing. |
 | `wait` | Pause for a number of seconds to let the UI settle. |
 | `wait_for_screen_change` | Block until the screen changes or a timeout elapses. Ideal after an action whose duration is unknown. |
 
@@ -261,7 +274,7 @@ accessibility tree and keeps pixels and OCR as fallbacks, so the agent rarely mi
 | **On-screen text** | Bolt-on OCR pipeline | Built-in Windows OCR with per-word boxes |
 | **Multi-monitor & DPI** | Frequently breaks | Handled: scaling and negative coordinates |
 | **Runtime dependencies** | Python, venv, Tesseract, drivers | None, just one native binary |
-| **Footprint** | 100+ MB | ~2 MB |
+| **Footprint** | 100+ MB | ~4.6 MB |
 | **Human override** | Varies | Physical Escape aborts instantly |
 
 ## Privacy & app blocking
@@ -279,7 +292,8 @@ rule is active, a matching window is:
   `get_focused_element`, and `launch_app` return an error for a blocked target.
 
 Redaction is z-order aware: windows stacked above a blocked one are subtracted from the masked region,
-and its menus/popups are masked too. If nearly the whole frame is blocked the capture is blanked
+and its menus/popups are masked too, including windows without a title. A click or typed text aimed at
+a blocked window is refused as well. If nearly the whole frame is blocked the capture is blanked
 entirely, and (by default, *fail-closed*) a capture is refused outright if window enumeration fails.
 
 ### Configure it
@@ -328,7 +342,7 @@ via the `get_blocklist` tool.
 
 ```mermaid
 flowchart TD
-    H([MCP host]) <-->|JSON-RPC over stdio| M[main.rs<br/>rmcp server · 54 tools]
+    H([MCP host]) <-->|JSON-RPC over stdio| M[main.rs<br/>rmcp server · 56 tools]
     M --> W[worker.rs<br/>single STA COM thread]
     W --> U[uia.rs<br/>UI Automation + cache]
     W --> C[capture/<br/>WGC · GDI · Set-of-Marks]
@@ -346,9 +360,11 @@ cross-thread COM marshaling to fight. The async MCP surface sits on Tokio in fro
 
 | Path | Role |
 | --- | --- |
-| [src/main.rs](src/main.rs) | rmcp server; defines all 54 `#[tool]` methods; stdio transport. |
+| [src/main.rs](src/main.rs) | rmcp server; defines all 56 `#[tool]` methods; stdio transport. |
 | [src/worker.rs](src/worker.rs) | Single STA COM thread; marshals every UIA/capture/input call. |
-| [src/uia.rs](src/uia.rs) | UI Automation tree with bulk caching, stable indices, and control patterns. |
+| [src/agent.rs](src/agent.rs) | Observing, `act`, `wait_for` and the checks before each click or key. |
+| [src/tree.rs](src/tree.rs) | UI Automation tree with bulk caching, visible-only filtering, stable indices and change lists. |
+| [src/uia.rs](src/uia.rs) | Finding controls and acting on them through control patterns. |
 | [src/capture/](src/capture) | Windows.Graphics.Capture + DPI-aware GDI; Set-of-Marks / grid / cursor annotation; blocklist redaction; scaling; PNG/JPEG encode. |
 | [src/blocklist.rs](src/blocklist.rs) | User privacy rules: parsing, app/window matching, and redaction policy. |
 | [src/input/](src/input) | SendInput-based Unicode keyboard & mouse; X11 keysym names. |
@@ -356,7 +372,7 @@ cross-thread COM marshaling to fight. The async MCP surface sits on Tokio in fro
 | [src/system/](src/system) | System info, clipboard, processes, files, PowerShell/commands, installed-app discovery. |
 | [src/interrupt.rs](src/interrupt.rs) | Global Escape-key watcher that aborts in-flight actions. |
 
-**Tech stack:** Rust 2021 · [rmcp](https://crates.io/crates/rmcp) 1.7.0 (the official Rust MCP SDK) ·
+**Tech stack:** Rust 2024 · [rmcp](https://crates.io/crates/rmcp) 3.17 (the official Rust MCP SDK) ·
 [tokio](https://tokio.rs) · [windows](https://crates.io/crates/windows) (Win32 + WinRT) ·
 [image](https://crates.io/crates/image) · [schemars](https://crates.io/crates/schemars).
 
@@ -364,12 +380,16 @@ cross-thread COM marshaling to fight. The async MCP surface sits on Tokio in fro
 
 | Metric | Value |
 | --- | --- |
-| Binary size | ~2 MB, statically self-contained |
+| Binary size | 4.6 MB, statically self-contained |
 | Tool dispatch | Sub-millisecond (in-process; no IPC hop) |
-| 400-element accessibility tree | ~106 ms (≈4× faster via bulk UIA caching) |
-| Default screenshot | JPEG, quality 82, long edge ≤ 1568 px |
+| Accessibility tree, visible controls | 100 ms (Edge page), 262 ms (WinForms form), 275 ms (WPF window) |
+| The same trees, size | 8.5 KB, 5.1 KB and 5.2 KB; 61 to 220 bytes when nothing changed |
+| Default screenshot | JPEG, quality 82, long edge ≤ 1568 px and ≤ 1568 image tokens |
 
-The release profile is tuned for size and speed: `opt-level = "z"`, link-time optimization, a single
+Best times on a busy i9-12900K. [docs/RESEARCH.md](docs/RESEARCH.md) has the full before and after
+table, the method and the sources behind the design.
+
+The release profile is tuned for size and speed: `opt-level = "s"`, link-time optimization, a single
 codegen unit, and stripped symbols. Prefer `observe` for repeated interaction (the tree is cheaper and
 more reliable than re-screenshotting), and bound `region` on `ocr` / `find_image_on_screen` for speed.
 
@@ -397,6 +417,8 @@ make lint               # cargo fmt --check + clippy
 ```
 
 A stdlib-only Python MCP smoke test is included: `py tests\mcp_rust_test.py` (build the binary first).
+`py tests\isolated.py py tests\test_isolated.py --exe target\release\OpenControl.exe` runs the behaviour
+tests on a hidden desktop, away from your mouse and windows.
 The privacy/redaction feature has a dedicated end-to-end smoke: `.\tests\redaction-smoke.ps1`.
 Continuous integration runs the test suite, Clippy, formatting, and a security audit on every push;
 tagged pushes build and publish a release binary. Full details are in [DEVELOPMENT.md](DEVELOPMENT.md),
@@ -406,9 +428,11 @@ and notable changes are tracked in [CHANGELOG.md](CHANGELOG.md).
 
 ```
 src/
-  main.rs          MCP server: 54 tools, stdio transport
+  main.rs          MCP server: 56 tools, stdio transport
   worker.rs        single STA COM worker thread
-  uia.rs           UI Automation accessibility tree
+  agent.rs         observe, act, wait_for and safety checks
+  tree.rs          accessibility tree, stable indexes, change lists
+  uia.rs           control lookup and actions
   blocklist.rs     user privacy rules (redaction + access control)
   interrupt.rs     Escape-key interrupt watcher
   capture/         screen capture (WGC + GDI), annotation, redaction

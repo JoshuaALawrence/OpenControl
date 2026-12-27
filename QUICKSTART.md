@@ -14,7 +14,7 @@ curl -o Install.ps1 https://raw.githubusercontent.com/yourusername/computer-use/
 
 **What it does:**
 
-- ✓ Downloads OpenControl (~2 MB)
+- ✓ Downloads OpenControl (~4.6 MB)
 - ✓ Installs to `Program Files\OpenControl`
 - ✓ Automatically configures your MCP clients
 - ✓ Restarts applications (Claude Desktop, VS Code, Cursor)

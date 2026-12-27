@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `act`: several steps in one call, then only what changed once the window settles
+- `wait_for`: wait for a control, text or window to appear or go, or for a window to settle
+- `changes_only`, `include_offscreen` and `max_elements` on `get_ui_tree` and `observe`; `activate`,
+  `image` and `max_dimension` on `observe`; `include_offscreen` on `find_elements`
+- `OPENCONTROL_TOOLS` to offer a shorter tool list
+- MCP revision 2026-07-28 next to all earlier ones
+- `find_text` finds phrases, not only single words
+- Behaviour tests and a benchmark on a hidden desktop, and `docs/RESEARCH.md`
+
+### Changed
+
+- Trees and element searches list visible controls and skip silent containers; `include_offscreen`
+  brings the rest back
+- An `[index]` stays with its control between calls. An index whose control is gone is refused
+- Default screenshots also respect the 1568-token limit, so a 16:9 screen becomes about 1456 x 819
+- Clicks and typing aimed at a blocked window are refused, and `get_pixel_color` respects redaction
+- Rust edition 2024, Rust 1.88 or newer; MCP library 3.17 and `windows` 0.101
+- The binary grew from 2.8 MB to 4.6 MB
+- Faster image search, scaling, JPEG encoding and OCR of large captures
+
+### Fixed
+
+- `scroll` now follows its description: positive goes down
+- Positions in trees, OCR and searches use the same image coordinates as `click`
+- Blocked tool windows and untitled popups are hidden in captures
+- `run_command` respects its timeout and stops the child processes
+- A hung application no longer blocks the server, and a crash in one call no longer ends it
+- The Escape stop also works during a long call and right after the server's own input
+- Open menus and dropdowns appear in window captures
+
 ## [0.1.0] - 2026-06-10
 
 ### Added

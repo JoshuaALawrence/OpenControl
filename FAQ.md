@@ -238,7 +238,7 @@ Yes! [Open a discussion](https://github.com/joshuaalawrence/opencontrol/discussi
 
 ### What MCP protocol version does OpenControl use?
 
-**2024-11-05** (latest)
+**2026-07-28**, and every earlier version through `initialize`
 
 ### Can I use an older version of OpenControl?
 
