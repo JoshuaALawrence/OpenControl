@@ -71,11 +71,17 @@ Integration tests are in `tests/` directory and test MCP protocol end-to-end:
 - **`tests/bench_isolated.py`** — times and sizes on the same test windows.
 - **`tests/real_input_test.py`** — real mouse, keyboard and Escape key. It takes over the desktop for a
   short while and only runs with `--use-my-desktop`.
+- **`tests/live_window_test.py`** — checks that fast repeated reads never return an outdated window. The
+  copies behind them need real window capture, so it opens windows on your desktop and can take the focus.
+  It only runs with `--use-my-desktop`.
+
+The test windows refuse to open on your desktop unless a test was started with that flag.
 
 ```powershell
 py tests\isolated.py py tests\test_isolated.py --exe target\release\OpenControl.exe
 py tests\isolated.py py tests\bench_isolated.py --exe target\release\OpenControl.exe --out new.json
 py tests\real_input_test.py --use-my-desktop --exe target\release\OpenControl.exe
+py tests\live_window_test.py --use-my-desktop --exe target\release\OpenControl.exe
 ```
 
 Run integration tests:

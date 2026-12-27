@@ -66,6 +66,7 @@ opencontrol/
 │   ├── blocklist.rs        # User privacy rules: parsing + matching (tests included)
 │   ├── interrupt.rs        # Escape key interrupt handling
 │   ├── uia.rs              # UI Automation accessibility
+│   ├── mirror.rs           # Copies of control lists that answer repeated reads (tests included)
 │   ├── capture/            # Screen capture
 │   │   ├── mod.rs
 │   │   ├── desktop.rs      # Desktop info, annotation
@@ -74,9 +75,14 @@ opencontrol/
 │   ├── input/              # Keyboard/mouse input
 │   │   ├── mod.rs
 │   │   └── keysym.rs       # X11 keysym names (tests included)
-│   ├── vision/             # OCR
+│   ├── vision/             # OCR and image search
 │   │   ├── mod.rs
-│   │   └── ocr.rs
+│   │   ├── ocr.rs
+│   │   ├── ncc.rs          # Exact image search
+│   │   ├── coarse.rs       # Rules out areas on shrunken pictures
+│   │   ├── fft.rs
+│   │   ├── simd.rs
+│   │   └── pool.rs         # Threads shared by OCR and image search
 │   └── system/             # System info, files, processes
 │       ├── mod.rs
 │       ├── sys.rs

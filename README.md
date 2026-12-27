@@ -6,14 +6,14 @@
 
 **Give any AI real hands on a Windows PC.**
 
-A single ~4.6 MB Rust binary that speaks the [Model Context Protocol](https://modelcontextprotocol.io).
+A single ~4.9 MB Rust binary that speaks the [Model Context Protocol](https://modelcontextprotocol.io).
 No Python. No browser driver. No cloud. Just **56 native tools** for seeing and controlling the desktop.
 
 [![Rust](https://img.shields.io/badge/Rust-2024-CE412B?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org)
 [![Windows](https://img.shields.io/badge/Windows-10%2F11-0078D6?style=flat-square&logo=windows&logoColor=white)](#requirements)
 [![MCP](https://img.shields.io/badge/MCP-2026--07--28-1675d6?style=flat-square)](https://modelcontextprotocol.io)
 [![Tools](https://img.shields.io/badge/tools-56-4CAF50?style=flat-square)](#tool-catalog)
-[![Binary](https://img.shields.io/badge/binary-~4.6_MB-4CAF50?style=flat-square)](#performance--footprint)
+[![Binary](https://img.shields.io/badge/binary-~4.9_MB-4CAF50?style=flat-square)](#performance--footprint)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-1675d6?style=flat-square)](LICENSE)
 
 [Quick start](#quick-start) · [How it works](#how-it-works) · [Tools](#tool-catalog) · [Compare](#how-it-compares) · [Privacy](#privacy--app-blocking) · [Architecture](#architecture) · [Safety](#safety--control)
@@ -33,7 +33,7 @@ directly.
 
 ## Why OpenControl
 
-- **One binary, zero runtime dependencies.** A ~4.6 MB native executable. Nothing to `pip install`, no
+- **One binary, zero runtime dependencies.** A ~4.9 MB native executable. Nothing to `pip install`, no
   virtual environment, no Node modules. Build it once, copy it anywhere, run it.
 - **Sees like a human, acts like a program.** Every `observe` returns a *Set-of-Marks* screenshot
   (numbered boxes drawn over controls) **and** a compact UI Automation tree in which each control
@@ -90,7 +90,7 @@ cd OpenControl
 cargo build --release        # or: .\build.cmd release
 ```
 
-The result is a single self-contained binary at `target\release\OpenControl.exe` (~4.6 MB).
+The result is a single self-contained binary at `target\release\OpenControl.exe` (~4.9 MB).
 
 ### Register with your MCP host
 
@@ -274,7 +274,7 @@ accessibility tree and keeps pixels and OCR as fallbacks, so the agent rarely mi
 | **On-screen text** | Bolt-on OCR pipeline | Built-in Windows OCR with per-word boxes |
 | **Multi-monitor & DPI** | Frequently breaks | Handled: scaling and negative coordinates |
 | **Runtime dependencies** | Python, venv, Tesseract, drivers | None, just one native binary |
-| **Footprint** | 100+ MB | ~4.6 MB |
+| **Footprint** | 100+ MB | ~4.9 MB |
 | **Human override** | Varies | Physical Escape aborts instantly |
 
 ## Privacy & app blocking
@@ -364,11 +364,12 @@ cross-thread COM marshaling to fight. The async MCP surface sits on Tokio in fro
 | [src/worker.rs](src/worker.rs) | Single STA COM thread; marshals every UIA/capture/input call. |
 | [src/agent.rs](src/agent.rs) | Observing, `act`, `wait_for` and the checks before each click or key. |
 | [src/tree.rs](src/tree.rs) | UI Automation tree with bulk caching, visible-only filtering, stable indices and change lists. |
+| [src/mirror.rs](src/mirror.rs) | Keeps copies of the control lists of windows in use and decides when they may answer. |
 | [src/uia.rs](src/uia.rs) | Finding controls and acting on them through control patterns. |
 | [src/capture/](src/capture) | Windows.Graphics.Capture + DPI-aware GDI; Set-of-Marks / grid / cursor annotation; blocklist redaction; scaling; PNG/JPEG encode. |
 | [src/blocklist.rs](src/blocklist.rs) | User privacy rules: parsing, app/window matching, and redaction policy. |
 | [src/input/](src/input) | SendInput-based Unicode keyboard & mouse; X11 keysym names. |
-| [src/vision/ocr.rs](src/vision/ocr.rs) | Windows.Media.Ocr on a dedicated MTA thread (avoids STA re-entrancy deadlock). |
+| [src/vision/ocr.rs](src/vision/ocr.rs) | Windows.Media.Ocr on MTA pool threads (avoids STA re-entrancy deadlock). |
 | [src/system/](src/system) | System info, clipboard, processes, files, PowerShell/commands, installed-app discovery. |
 | [src/interrupt.rs](src/interrupt.rs) | Global Escape-key watcher that aborts in-flight actions. |
 
@@ -380,9 +381,12 @@ cross-thread COM marshaling to fight. The async MCP surface sits on Tokio in fro
 
 | Metric | Value |
 | --- | --- |
-| Binary size | 4.6 MB, statically self-contained |
+| Binary size | 4.9 MB, statically self-contained |
 | Tool dispatch | Sub-millisecond (in-process; no IPC hop) |
-| Accessibility tree, visible controls | 100 ms (Edge page), 262 ms (WinForms form), 275 ms (WPF window) |
+| Accessibility tree, first look | 100 ms (Edge page), 262 ms (WinForms form), 275 ms (WPF window) |
+| Tree again, window unchanged | 0.5 to 1.4 ms |
+| `observe` again, window unchanged | 3.4 to 8.7 ms |
+| Image search, 1080p | 1 to 4 ms for most pictures |
 | The same trees, size | 8.5 KB, 5.1 KB and 5.2 KB; 61 to 220 bytes when nothing changed |
 | Default screenshot | JPEG, quality 82, long edge ≤ 1568 px and ≤ 1568 image tokens |
 
@@ -403,7 +407,8 @@ more reliable than re-screenshotting), and bound `region` on `ocr` / `find_image
   Only connect it to agents and prompts you trust. Tools such as `run_powershell`, `run_command`, and
   `kill_process` are intentionally powerful.
 - **No telemetry, no network of its own.** The server speaks MCP over stdio to its host and opens no
-  outbound connections. It retains nothing unless you explicitly call `save_screenshot` or `write_file`.
+  outbound connections. It writes nothing to disk unless you explicitly call `save_screenshot` or `write_file`. Control
+  lists, window pictures and recognized text stay in memory for about a minute after use.
 - **Your model's policy still applies.** Anything you share with a cloud model (screenshots, text) is
   governed by that provider's privacy terms, not OpenControl's.
 - **Copyleft license.** Distributed under AGPL-3.0. See [License](#license).
@@ -432,6 +437,7 @@ src/
   worker.rs        single STA COM worker thread
   agent.rs         observe, act, wait_for and safety checks
   tree.rs          accessibility tree, stable indexes, change lists
+  mirror.rs        copies of the control lists of windows in use
   uia.rs           control lookup and actions
   blocklist.rs     user privacy rules (redaction + access control)
   interrupt.rs     Escape-key interrupt watcher

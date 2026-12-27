@@ -26,8 +26,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Default screenshots also respect the 1568-token limit, so a 16:9 screen becomes about 1456 x 819
 - Clicks and typing aimed at a blocked window are refused, and `get_pixel_color` respects redaction
 - Rust edition 2024, Rust 1.88 or newer; MCP library 3.17 and `windows` 0.101
-- The binary grew from 2.8 MB to 4.6 MB
+- The binary grew from 2.8 MB to 4.9 MB
 - Faster image search, scaling, JPEG encoding and OCR of large captures
+- Repeated trees, searches and pictures of an unchanged window answer in 0.5 to 9 ms. Windows in use are
+  watched in the background for up to a minute
+- Image search takes 1 to 7 ms for most pictures, and text already read is reused while its pixels stay the same
+- Commands share the server's hidden console, which nearly halves the time of short ones
 
 ### Fixed
 

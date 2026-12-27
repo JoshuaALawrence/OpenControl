@@ -171,12 +171,69 @@ from the live window.
 - **Time of the form task.** 2.8 s with `act` against 2.6 s. About 2 s of each is a focus wait that only
   the hidden desktop has. The gain is 3 fewer model turns.
 - **OCR of small captures** went from 4 to 10 ms, the price of reading small text better.
-- **Image search** of a large picture that is not on a 4K screen, at a low threshold (0.6), still takes 3 to 5 s.
+- **Image search** of a large picture that is not on a 4K screen, at a low threshold (0.6), took 3 to 5 s. The
+  second round below fixed this.
 
 `observe` now checks that the window really came to the front, for at most 300 ms. No window can do so on
 the hidden desktop, so the `observe` rows after the change include those 300 ms.
 
+### Repeated calls
+
+The second round aimed at 10 ms for every call. "First version" is commit `f9118e2`, the "after" of the table
+above. Times are whole calls as a client sees them, best / median in ms, with nothing changed in the window
+between two calls. Windows were on a real screen, below others. The hidden desktop cannot show these gains.
+
+| What | WinForms form | WPF window | Edge page |
+| --- | --- | --- | --- |
+| Tree | 168/173 → **0.5/0.6** | 330/405 → **0.6/0.8** | 69/85 → **1.4/1.7** |
+| Find all buttons | 167/188 → **0.5/0.7** | 292/370 → **0.5/0.6** | 72/92 → **1.0/1.3** |
+| Picture of the window | 94/104 → **3.3/3.6** | 81/99 → **3.0/3.1** | 30/34 → **6.3/7.6** |
+| `observe`, picture and tree | 270/317 → **4.4/5.2** | 380/427 → **3.4/3.7** | 145/167 → **8.7/9.4** |
+| `act`: press a button, see the result | 630/634 → 72/73 | 1002/1143 → 355/399 | 502/615 → 76/249 |
+
+| What | First version | Now |
+| --- | --- | --- |
+| Image search 32 x 32, 1080p, present / not present at 0.6 | 19.7 / 333 | **1.1 / 1.6** |
+| Image search 200 x 200, 4K, present / not present at 0.6 | 92 / 4815 | **2.5 / 6.0** |
+| Image search 600 x 400, 4K, present | 210 | **4.2** |
+| OCR 1080p: new picture / small change / same picture | 125 | 80 / 53 / **4.2** |
+| OCR 4K, 3,700 words: new picture / small change / same picture | 189 | 103 / 62 / 12 to 15 |
+| OCR 1100 x 720: new picture / small change / same picture | 60 | 43 / 30 / **1.4** |
+| OCR 300 x 120: new picture / same picture | 3.9 | **3.2** / **0.1** |
+| `run_command` with `cmd /c echo` | 21 to 25 | 12 to 14 |
+| First picture after the server starts | 264 | 51 |
+
+All 80 image searches that both versions could run gave identical results. OCR found the same share of words
+within 0.1 points. These two came from function benchmarks on synthetic pictures.
+
+Why it works:
+
+- **Copies of the control list.** The window capture session stays open and delivers a frame only when the
+  window draws something new. With no new frame, no accessibility event and no action by OpenControl, the copy
+  is still right and answers the call. A small change makes only the controls under it be read again.
+- **One capture session per window** in use instead of a new one for each picture.
+- **Image search** bounds the score of whole areas with small pictures and FFTs, and computes exact scores only
+  where a match is still possible. AVX2 is used when the processor has it.
+- **OCR** reads 16 strips at once with engines that are kept, and skips strips whose pixels did not change.
+- **Commands** share the server's hidden console instead of each starting a console host.
+
+What stays above 10 ms:
+
+- **The first look at a window**: 200 to 520 ms for the tree. The application itself answers slowly.
+- **`act`** waits until the application has reacted and its window was quiet for 50 ms. A shorter wait would
+  return half-finished results.
+- **Text that was never read**: the Windows engine sets the time.
+- **Starting a program**: Windows needs 10 to 11 ms for it alone.
+- **Image search** of a 600 x 400 picture at a threshold of 0.6: 22 to 33 ms (1080p), 96 to 106 ms (4K). A
+  200 x 40 picture at 4K takes 18 ms when the match is blurred.
+
+A change that another program makes in a window counts once the window has drawn it, a few frames later.
+
+Tried and dropped: starting the graphics device with the server saved time on the first call, but idle memory
+rose from 11 to 42 MB. It now starts with the first tool call.
+
 ### Not measured
 
 Real mouse and keyboard input, the physical Escape key, elevated windows, the clipboard tools and several
-monitors. `tests/real_input_test.py` covers the first two.
+monitors. `tests/real_input_test.py` covers the first two. The window rows above were measured before the last
+changes to image search, OCR, commands and start-up; `tests/live_window_test.py` was not repeated after them.
