@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-27
+
 ### Added
 
 - `act`: several steps in one call, then only what changed once the window settles
@@ -42,6 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A hung application no longer blocks the server, and a crash in one call no longer ends it
 - The Escape stop also works during a long call and right after the server's own input
 - Open menus and dropdowns appear in window captures
+- Links to this repository in the guides, including the installer download command
 
 ## [0.1.0] - 2026-06-10
 
@@ -100,4 +103,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - No external dependencies
 - MCP protocol 2024-11-05
 
+[Unreleased]: https://github.com/joshuaalawrence/opencontrol/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/joshuaalawrence/opencontrol/releases/tag/v0.2.0
 [0.1.0]: https://github.com/joshuaalawrence/opencontrol/releases/tag/v0.1.0
