@@ -1,8 +1,10 @@
-use crate::capture::Bitmap;
+use crate::capture::{rows_to_rgba, Bitmap};
 use crate::winutil;
 use std::cell::RefCell;
+use std::sync::mpsc::{sync_channel, Receiver};
 use std::time::{Duration, Instant};
 use windows::core::Interface;
+use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{
     Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureDirtyRegionMode,
     GraphicsCaptureItem, GraphicsCaptureSession,
@@ -22,6 +24,7 @@ use windows::Win32::System::WinRT::Direct3D11::{
     CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
 };
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
+use windows::Win32::UI::WindowsAndMessaging::IsIconic;
 
 thread_local! {
     static DEVICE: RefCell<Option<(ID3D11Device, ID3D11DeviceContext, IDirect3DDevice)>> =
@@ -75,12 +78,42 @@ fn device() -> Result<(ID3D11Device, ID3D11DeviceContext, IDirect3DDevice), Stri
     })
 }
 
+/// Ends the capture on every exit path; a session that is merely dropped can keep running.
+struct Running {
+    pool: Direct3D11CaptureFramePool,
+    session: GraphicsCaptureSession,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.session.Close();
+        let _ = self.pool.Close();
+    }
+}
+
 pub fn capture_window_wgc(hwnd: HWND) -> Result<Bitmap, String> {
     if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
         return Err("WGC not supported on this OS".into());
     }
+    if unsafe { IsIconic(hwnd) }.as_bool() {
+        return Err("window is minimized, so it draws no frames".into());
+    }
     let (dev, ctx, rt_device) = device()?;
+    let result = capture_with(hwnd, &dev, &ctx, &rt_device);
+    if result.is_err() && unsafe { dev.GetDeviceRemovedReason() }.is_err() {
+        // The graphics driver was reset; the next call needs a fresh device.
+        STAGING.with(|c| *c.borrow_mut() = None);
+        DEVICE.with(|c| *c.borrow_mut() = None);
+    }
+    result
+}
 
+fn capture_with(
+    hwnd: HWND,
+    dev: &ID3D11Device,
+    ctx: &ID3D11DeviceContext,
+    rt_device: &IDirect3DDevice,
+) -> Result<Bitmap, String> {
     let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
         .map_err(|e| format!("capture interop factory: {e}"))?;
     let item: GraphicsCaptureItem = unsafe {
@@ -94,69 +127,76 @@ pub fn capture_window_wgc(hwnd: HWND) -> Result<Bitmap, String> {
     }
 
     let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
-        &rt_device,
+        rt_device,
         DirectXPixelFormat::B8G8R8A8UIntNormalized,
         1,
         size,
     )
     .map_err(|e| format!("CreateFreeThreaded: {e}"))?;
-    let session = pool
-        .CreateCaptureSession(&item)
-        .map_err(|e| format!("CreateCaptureSession: {e}"))?;
+    let session = match pool.CreateCaptureSession(&item) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = pool.Close();
+            return Err(format!("CreateCaptureSession: {e}"));
+        }
+    };
+    let running = Running { pool, session };
+    let session = &running.session;
     let _ = session.SetIsCursorCaptureEnabled(false);
     let _ = session.SetIsBorderRequired(false);
     let _ = session.SetIncludeSecondaryWindows(true);
     let _ = session.SetDirtyRegionMode(GraphicsCaptureDirtyRegionMode::ReportAndRender);
+    let (arrived, frames) = sync_channel::<()>(1);
+    running
+        .pool
+        .FrameArrived(&TypedEventHandler::new(move |_, _| {
+            // A full channel already holds an unread signal.
+            let _ = arrived.try_send(());
+            Ok(())
+        }))
+        .map_err(|e| format!("FrameArrived: {e}"))?;
     session
         .StartCapture()
         .map_err(|e| format!("StartCapture: {e}"))?;
 
-    let frame = match wait_for_frame(&pool) {
-        Ok(frame) => frame,
-        Err(err) => {
-            let _ = session.Close();
-            let _ = pool.Close();
-            return Err(err);
-        }
-    };
-
-    let extracted = extract_pixels(&dev, &ctx, &frame, size);
+    let frame = wait_for_frame(&running.pool, &frames)?;
+    let extracted = extract_pixels(dev, ctx, &frame, size);
     let _ = frame.Close();
-    let _ = session.Close();
-    let _ = pool.Close();
-    let rgba = extracted?;
+    let (rgba, width, height) = extracted?;
 
     let (left, top) = winutil::capture_origin_for_size(hwnd, size.Width, size.Height);
     Ok(Bitmap {
         rgba,
-        width: size.Width,
-        height: size.Height,
+        width,
+        height,
         origin_x: left,
         origin_y: top,
     })
 }
 
-fn wait_for_frame(pool: &Direct3D11CaptureFramePool) -> Result<Direct3D11CaptureFrame, String> {
+fn wait_for_frame(
+    pool: &Direct3D11CaptureFramePool,
+    arrived: &Receiver<()>,
+) -> Result<Direct3D11CaptureFrame, String> {
     let deadline = Instant::now() + Duration::from_millis(1500);
+    let next = || {
+        pool.TryGetNextFrame()
+            .ok()
+            .filter(|f| !f.as_raw().is_null())
+    };
     let mut frame = loop {
-        if let Ok(f) = pool.TryGetNextFrame() {
-            if !f.as_raw().is_null() {
-                break f;
-            }
+        if let Some(f) = next() {
+            break f;
         }
         if Instant::now() > deadline {
             return Err("WGC produced no frame within timeout".into());
         }
-        std::thread::sleep(Duration::from_millis(4));
+        // The event wakes this at once; the short limit only covers a lost event.
+        let _ = arrived.recv_timeout(Duration::from_millis(30));
     };
-    loop {
-        match pool.TryGetNextFrame() {
-            Ok(next) if !next.as_raw().is_null() => {
-                let _ = frame.Close();
-                frame = next;
-            }
-            _ => break,
-        }
+    while let Some(newer) = next() {
+        let _ = frame.Close();
+        frame = newer;
     }
     Ok(frame)
 }
@@ -164,9 +204,9 @@ fn wait_for_frame(pool: &Direct3D11CaptureFramePool) -> Result<Direct3D11Capture
 fn extract_pixels(
     dev: &ID3D11Device,
     ctx: &ID3D11DeviceContext,
-    frame: &windows::Graphics::Capture::Direct3D11CaptureFrame,
+    frame: &Direct3D11CaptureFrame,
     size: SizeInt32,
-) -> Result<Vec<u8>, String> {
+) -> Result<(Vec<u8>, i32, i32), String> {
     let surface = frame.Surface().map_err(|e| format!("frame surface: {e}"))?;
     let access: IDirect3DDxgiInterfaceAccess = surface
         .cast()
@@ -190,22 +230,14 @@ fn extract_pixels(
 
     let w = (size.Width as usize).min(desc.Width as usize);
     let h = (size.Height as usize).min(desc.Height as usize);
-    let row_pitch = mapped.RowPitch as usize;
-    let src = mapped.pData as *const u8;
-    let mut rgba = vec![0u8; w * h * 4];
-    unsafe {
-        for y in 0..h {
-            let srow = src.add(y * row_pitch);
-            let drow_start = y * w * 4;
-            std::ptr::copy_nonoverlapping(srow, rgba.as_mut_ptr().add(drow_start), w * 4);
-        }
+    let pitch = mapped.RowPitch as usize;
+    let rgba = unsafe {
+        let all = std::slice::from_raw_parts(mapped.pData as *const u8, pitch * (h - 1) + w * 4);
+        let rgba = rows_to_rgba(all, pitch, w, h);
         ctx.Unmap(&staging, 0);
-    }
-    // BGRA -> RGBA.
-    for px in rgba.chunks_exact_mut(4) {
-        px.swap(0, 2);
-    }
-    Ok(rgba)
+        rgba
+    };
+    Ok((rgba, w as i32, h as i32))
 }
 
 fn staging_texture(

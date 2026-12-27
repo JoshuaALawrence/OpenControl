@@ -1,124 +1,404 @@
 use serde_json::{json, Value};
+use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
+use windows::Media::Ocr::{OcrEngine, OcrResult};
+use windows::Security::Cryptography::CryptographicBuffer;
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
 use crate::capture::Bitmap;
 
+/// Doubling lets the engine read 10-12 px UI text it otherwise garbles. Read in parallel
+/// bands, captures up to this many pixels take no longer than one plain pass did.
+const UPSCALE_MAX_PIXELS: usize = 1920 * 1200;
+/// The engine is single-threaded, so tall captures are read as horizontal bands at once.
+const MAX_BANDS: usize = 4;
+const MIN_BAND_HEIGHT: usize = 200;
+/// Overlap of neighbouring tiles: a text line, or a long word, always fits in one of them.
+const OVERLAP_Y: usize = 80;
+const OVERLAP_X: usize = 400;
+
 /// Recognize text in an already-captured bitmap. `origin_x/origin_y` of the
-/// bitmap map word boxes back to absolute screen coordinates.
+/// bitmap map word boxes back to absolute screen coordinates. Each word carries the
+/// index of its entry in `lines`.
 pub fn recognize_bitmap(bm: Bitmap) -> Result<Value, String> {
-    // Run all WinRT work on a dedicated MTA thread to avoid STA deadlock when
-    // blocking on RecognizeAsync().get().
-    let handle = std::thread::spawn(move || -> Result<Value, String> { recognize_inner(bm) });
-    handle
-        .join()
-        .map_err(|_| "ocr thread panicked".to_string())?
-}
-
-fn recognize_inner(bm: Bitmap) -> Result<Value, String> {
-    use windows::Foundation::Rect;
-    use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
-    use windows::Media::Ocr::OcrEngine;
-    use windows::Security::Cryptography::CryptographicBuffer;
-    use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
-
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-    }
-
     if bm.width <= 0 || bm.height <= 0 {
         return Err("empty image for OCR".into());
     }
+    let max = OcrEngine::MaxImageDimension().unwrap_or(2600) as usize;
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    recognize_with(&bm, max, threads.min(MAX_BANDS), run_engine)
+}
 
-    // RGBA (our capture format) -> BGRA for BitmapPixelFormat::Bgra8.
-    let mut bgra = bm.rgba.clone();
-    for px in bgra.chunks_exact_mut(4) {
-        px.swap(0, 2);
+/// Grayscale 8-bit pixels: a quarter of the data of BGRA, same accuracy, less time.
+struct Plane {
+    px: Vec<u8>,
+    w: usize,
+    h: usize,
+}
+
+impl Plane {
+    fn from_bitmap(bm: &Bitmap) -> Result<Plane, String> {
+        let (w, h) = (bm.width as usize, bm.height as usize);
+        if bm.rgba.len() < w * h * 4 {
+            return Err("captured pixels are incomplete".into());
+        }
+        let px = bm
+            .rgba
+            .chunks_exact(4)
+            .take(w * h)
+            .map(|p| ((77 * p[0] as u32 + 150 * p[1] as u32 + 29 * p[2] as u32) >> 8) as u8)
+            .collect();
+        Ok(Plane { px, w, h })
     }
 
-    let buffer = CryptographicBuffer::CreateFromByteArray(&bgra)
-        .map_err(|e| format!("CreateFromByteArray failed: {e}"))?;
-    let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
-        &buffer,
-        BitmapPixelFormat::Bgra8,
-        bm.width,
-        bm.height,
-    )
-    .map_err(|e| format!("CreateCopyFromBuffer failed: {e}"))?;
+    fn crop(&self, x: &Tile, y: &Tile) -> Plane {
+        let px = (y.start..y.end)
+            .flat_map(|r| &self.px[r * self.w + x.start..r * self.w + x.end])
+            .copied()
+            .collect();
+        Plane {
+            px,
+            w: x.end - x.start,
+            h: y.end - y.start,
+        }
+    }
 
-    let engine = OcrEngine::TryCreateFromUserProfileLanguages()
-        .map_err(|e| format!("OCR engine unavailable: {e}"))?;
-
-    let result = engine
-        .RecognizeAsync(&bitmap)
-        .map_err(|e| format!("RecognizeAsync failed: {e}"))?
-        .get()
-        .map_err(|e| format!("OCR await failed: {e}"))?;
-
-    let full_text = result.Text().map(|s| s.to_string()).unwrap_or_default();
-
-    let mut words_out: Vec<Value> = Vec::new();
-    let mut lines_out: Vec<String> = Vec::new();
-    if let Ok(lines) = result.Lines() {
-        let n = lines.Size().unwrap_or(0);
-        for i in 0..n {
-            let line = match lines.GetAt(i) {
-                Ok(l) => l,
-                Err(_) => continue,
-            };
-            if let Ok(t) = line.Text() {
-                lines_out.push(t.to_string());
+    /// Catmull-Rom enlargement by exactly two.
+    fn doubled(&self) -> Plane {
+        let (w, h) = (self.w, self.h);
+        let mut wide = Vec::with_capacity(w * 2 * h);
+        for row in self.px.chunks_exact(w) {
+            for i in 0..w * 2 {
+                wide.push(cubic_half(i, w, |k| row[k]));
             }
-            if let Ok(words) = line.Words() {
-                let wn = words.Size().unwrap_or(0);
-                for j in 0..wn {
-                    let word = match words.GetAt(j) {
-                        Ok(w) => w,
-                        Err(_) => continue,
-                    };
-                    let text = word.Text().map(|s| s.to_string()).unwrap_or_default();
-                    let rect: Rect = word.BoundingRect().unwrap_or(Rect {
-                        X: 0.0,
-                        Y: 0.0,
-                        Width: 0.0,
-                        Height: 0.0,
-                    });
-                    let sx = bm.origin_x + rect.X.round() as i32;
-                    let sy = bm.origin_y + rect.Y.round() as i32;
-                    let w = rect.Width.round() as i32;
-                    let h = rect.Height.round() as i32;
-                    words_out.push(json!({
-                        "text": text,
-                        "x": sx, "y": sy, "width": w, "height": h,
-                        "center": { "x": sx + w / 2, "y": sy + h / 2 }
-                    }));
+        }
+        let mut px = Vec::with_capacity(w * 2 * h * 2);
+        for i in 0..h * 2 {
+            for x in 0..w * 2 {
+                px.push(cubic_half(i, h, |k| wide[k * w * 2 + x]));
+            }
+        }
+        Plane {
+            px,
+            w: w * 2,
+            h: h * 2,
+        }
+    }
+}
+
+fn cubic_half(i: usize, len: usize, at: impl Fn(usize) -> u8) -> u8 {
+    let near = i / 2;
+    let step = |d: isize| {
+        let d = if i.is_multiple_of(2) { -d } else { d };
+        at((near as isize + d).clamp(0, len as isize - 1) as usize) as i32
+    };
+    let v = 111 * step(0) + 29 * step(1) - 9 * step(-1) - 3 * step(2);
+    ((v + 64) >> 7).clamp(0, 255) as u8
+}
+
+/// A slice of one axis. Text is kept only by the tile whose `own` range has its centre.
+#[derive(Debug, PartialEq)]
+struct Tile {
+    start: usize,
+    end: usize,
+    own: std::ops::Range<usize>,
+}
+
+impl Tile {
+    /// The two engine runs may place the same word a pixel apart, so both tiles accept a
+    /// small margin and `recognize_with` drops the duplicate.
+    fn owns(&self, centre: f32) -> bool {
+        const MARGIN: f32 = 2.0;
+        centre >= self.own.start as f32 - MARGIN && centre < self.own.end as f32 + MARGIN
+    }
+}
+
+fn tiles(len: usize, max: usize, wanted: usize, overlap: usize) -> Vec<Tile> {
+    let overlap = overlap.min(max / 4);
+    let needed = if len > max {
+        (len - overlap).div_ceil(max - overlap)
+    } else {
+        1
+    };
+    let count = needed.max(wanted);
+    if count == 1 {
+        return vec![Tile {
+            start: 0,
+            end: len,
+            own: 0..len,
+        }];
+    }
+    let step = (len - overlap).div_ceil(count);
+    let own_start = |i: usize| match i {
+        0 => 0,
+        i if i == count => len,
+        i => i * step + overlap / 2,
+    };
+    (0..count)
+        .map(|i| {
+            let start = i * step;
+            Tile {
+                start,
+                end: (start + step + overlap).min(len),
+                own: own_start(i)..own_start(i + 1),
+            }
+        })
+        .collect()
+}
+
+struct Word {
+    text: String,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+type Lines = Vec<Vec<Word>>;
+
+/// Read one tile and map its words back to bitmap pixels.
+fn read_tile(
+    plane: &Plane,
+    tx: &Tile,
+    ty: &Tile,
+    double: bool,
+    engine: impl Fn(&[u8], usize, usize) -> Result<Lines, String>,
+) -> Result<Lines, String> {
+    let mut part = plane.crop(tx, ty);
+    if double {
+        part = part.doubled();
+    }
+    let scale = if double { 0.5 } else { 1.0 };
+    let mut lines = engine(&part.px, part.w, part.h)?;
+    for line in &mut lines {
+        for word in line.iter_mut() {
+            word.x = word.x * scale + tx.start as f32;
+            word.y = word.y * scale + ty.start as f32;
+            word.w *= scale;
+            word.h *= scale;
+        }
+        let top = line.iter().map(|w| w.y).fold(f32::MAX, f32::min);
+        let bottom = line.iter().map(|w| w.y + w.h).fold(0.0, f32::max);
+        if !ty.owns((top + bottom) / 2.0) {
+            line.clear();
+        }
+        line.retain(|w| tx.owns(w.x + w.w / 2.0));
+    }
+    lines.retain(|line| !line.is_empty());
+    Ok(lines)
+}
+
+fn recognize_with(
+    bm: &Bitmap,
+    max: usize,
+    threads: usize,
+    engine: impl Fn(&[u8], usize, usize) -> Result<Lines, String> + Sync,
+) -> Result<Value, String> {
+    let plane = Plane::from_bitmap(bm)?;
+    let double = plane.w * plane.h <= UPSCALE_MAX_PIXELS && plane.w.max(plane.h) * 2 <= max;
+    let wanted = (plane.h / MIN_BAND_HEIGHT).clamp(1, threads.max(1));
+    let rows = tiles(plane.h, max, wanted, OVERLAP_Y);
+    let cols = tiles(plane.w, max, 1, OVERLAP_X);
+    let jobs: Vec<(&Tile, &Tile)> = rows
+        .iter()
+        .flat_map(|ty| cols.iter().map(move |tx| (tx, ty)))
+        .collect();
+
+    let mut lines: Lines = Vec::new();
+    for group in jobs.chunks(threads.max(1)) {
+        // The engine runs on MTA threads: blocking on its result would deadlock an STA one.
+        let results: Vec<Result<Lines, String>> = std::thread::scope(|s| {
+            let handles: Vec<_> = group
+                .iter()
+                .map(|(tx, ty)| s.spawn(|| read_tile(&plane, tx, ty, double, &engine)))
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| Err("ocr thread panicked".into()))
+                })
+                .collect()
+        });
+        for result in results {
+            for mut line in result? {
+                if jobs.len() > 1 {
+                    line.retain(|w| !lines.iter().flatten().any(|seen| same_word(seen, w)));
+                }
+                if !line.is_empty() {
+                    lines.push(line);
                 }
             }
         }
     }
 
+    let mut lines_out: Vec<String> = Vec::new();
+    let mut words_out: Vec<Value> = Vec::new();
+    for line in &lines {
+        for word in line {
+            let mut entry = word_json(
+                &word.text,
+                bm.origin_x + word.x.round() as i32,
+                bm.origin_y + word.y.round() as i32,
+                word.w.round() as i32,
+                word.h.round() as i32,
+            );
+            entry["line"] = json!(lines_out.len());
+            words_out.push(entry);
+        }
+        let texts: Vec<&str> = line.iter().map(|w| w.text.as_str()).collect();
+        lines_out.push(texts.join(" "));
+    }
     Ok(json!({
-        "text": full_text,
+        "text": lines_out.join(" "),
         "lines": lines_out,
         "words": words_out,
         "origin": { "x": bm.origin_x, "y": bm.origin_y },
     }))
 }
 
+fn same_word(a: &Word, b: &Word) -> bool {
+    (a.x - b.x).abs() < 4.0 && (a.y - b.y).abs() < 4.0 && a.text == b.text
+}
+
+fn word_json(text: &str, x: i32, y: i32, w: i32, h: i32) -> Value {
+    json!({
+        "text": text,
+        "x": x, "y": y, "width": w, "height": h,
+        "center": { "x": x + w / 2, "y": y + h / 2 }
+    })
+}
+
+fn run_engine(gray: &[u8], w: usize, h: usize) -> Result<Lines, String> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+    let engine = OcrEngine::TryCreateFromUserProfileLanguages()
+        .map_err(|e| format!("OCR engine unavailable: {e}"))?;
+    let buffer = CryptographicBuffer::CreateFromByteArray(gray)
+        .map_err(|e| format!("CreateFromByteArray failed: {e}"))?;
+    let bitmap =
+        SoftwareBitmap::CreateCopyFromBuffer(&buffer, BitmapPixelFormat::Gray8, w as i32, h as i32)
+            .map_err(|e| format!("CreateCopyFromBuffer failed: {e}"))?;
+    let result = engine
+        .RecognizeAsync(&bitmap)
+        .map_err(|e| format!("RecognizeAsync failed: {e}"))?
+        .get()
+        .map_err(|e| format!("OCR await failed: {e}"))?;
+    read_lines(&result).map_err(|e| format!("reading the OCR result failed: {e}"))
+}
+
+fn read_lines(result: &OcrResult) -> windows::core::Result<Lines> {
+    let mut out = Vec::new();
+    for line in result.Lines()? {
+        let mut words = Vec::new();
+        for word in line.Words()? {
+            let r = word.BoundingRect()?;
+            words.push(Word {
+                text: word.Text()?.to_string(),
+                x: r.X,
+                y: r.Y,
+                w: r.Width,
+                h: r.Height,
+            });
+        }
+        out.push(words);
+    }
+    Ok(out)
+}
+
+/// Find text in the result of `recognize_bitmap`, across the words of one line. Case and
+/// the amount of whitespace do not matter. Each match has the fields of a word entry and
+/// covers just the matched words. Matches that start and end on word borders come first.
+pub fn find_phrase(ocr_json: &Value, needle: &str) -> Vec<Value> {
+    let words = ocr_json["words"].as_array().map_or(&[][..], |w| w);
+    let spaced = needle
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    if spaced.is_empty() {
+        return Vec::new();
+    }
+    let found = search_lines(words, &spaced, true);
+    if !found.is_empty() {
+        return found;
+    }
+    // The engine splits Chinese and Japanese into single characters and sometimes
+    // misjudges a narrow gap, so try again with spaces ignored on both sides.
+    search_lines(words, &spaced.replace(' ', ""), false)
+}
+
+fn search_lines(words: &[Value], needle: &str, spaces: bool) -> Vec<Value> {
+    let needle: Vec<char> = needle.chars().collect();
+    let (mut exact, mut partial) = (Vec::new(), Vec::new());
+    let same_line = |a: &Value, b: &Value| a["line"].is_u64() && a["line"] == b["line"];
+    for line in words.chunk_by(same_line) {
+        // Every character of the line with the index of its word; None is a space.
+        let mut chars: Vec<(char, Option<usize>)> = Vec::new();
+        for (i, word) in line.iter().enumerate() {
+            if spaces && i > 0 {
+                chars.push((' ', None));
+            }
+            let text = word["text"].as_str().unwrap_or_default();
+            chars.extend(
+                text.chars()
+                    .flat_map(char::to_lowercase)
+                    .map(|c| (c, Some(i))),
+            );
+        }
+        let mut at = 0;
+        while at + needle.len() <= chars.len() {
+            let end = at + needle.len();
+            if !chars[at..end].iter().map(|c| &c.0).eq(&needle) {
+                at += 1;
+                continue;
+            }
+            let (Some(first), Some(last)) = (chars[at].1, chars[end - 1].1) else {
+                at += 1;
+                continue;
+            };
+            let whole = (at == 0 || chars[at - 1].1 != Some(first))
+                && chars.get(end).is_none_or(|c| c.1 != Some(last));
+            let hit = union(&line[first..=last]);
+            if whole {
+                exact.push(hit);
+            } else if partial.last() != Some(&hit) {
+                partial.push(hit);
+            }
+            at = end;
+        }
+    }
+    exact.append(&mut partial);
+    exact
+}
+
+fn union(words: &[Value]) -> Value {
+    let int = |w: &Value, key: &str| w[key].as_i64().unwrap_or(0) as i32;
+    let text: Vec<&str> = words.iter().filter_map(|w| w["text"].as_str()).collect();
+    let left = words.iter().map(|w| int(w, "x")).min().unwrap_or(0);
+    let top = words.iter().map(|w| int(w, "y")).min().unwrap_or(0);
+    let right = words.iter().map(|w| int(w, "x") + int(w, "width")).max();
+    let bottom = words.iter().map(|w| int(w, "y") + int(w, "height")).max();
+    word_json(
+        &text.join(" "),
+        left,
+        top,
+        right.unwrap_or(left) - left,
+        bottom.unwrap_or(top) - top,
+    )
+}
+
 /// List installed OCR recognizer languages (BCP-47 tags), best effort.
 pub fn available_languages() -> Vec<String> {
     let handle = std::thread::spawn(|| -> Vec<String> {
-        use windows::Media::Ocr::OcrEngine;
-        use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
         let mut out = Vec::new();
         if let Ok(langs) = OcrEngine::AvailableRecognizerLanguages() {
-            let n = langs.Size().unwrap_or(0);
-            for i in 0..n {
-                if let Ok(lang) = langs.GetAt(i) {
-                    if let Ok(tag) = lang.LanguageTag() {
-                        out.push(tag.to_string());
-                    }
+            for lang in langs {
+                if let Ok(tag) = lang.LanguageTag() {
+                    out.push(tag.to_string());
                 }
             }
         }
@@ -126,6 +406,185 @@ pub fn available_languages() -> Vec<String> {
     });
     handle.join().unwrap_or_default()
 }
-pub fn find_phrase(_: &serde_json::Value, _: &str) -> Vec<serde_json::Value> {
-    Vec::new()
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page(lines: &[&[(&str, i32, i32, i32)]]) -> Value {
+        let mut words = Vec::new();
+        for (n, line) in lines.iter().enumerate() {
+            for &(text, x, y, w) in *line {
+                let mut e = word_json(text, x, y, w, 12);
+                e["line"] = json!(n);
+                words.push(e);
+            }
+        }
+        json!({ "words": words })
+    }
+
+    #[test]
+    fn phrase_spans_words_and_covers_only_them() {
+        let p = page(&[
+            &[
+                ("File", 0, 10, 20),
+                ("Save", 30, 10, 28),
+                ("as", 62, 13, 12),
+            ],
+            &[("Saved", -5, 40, 30), ("assets", 30, 40, 40)],
+        ]);
+        let got = find_phrase(&p, "  save   AS ");
+        assert_eq!(
+            got,
+            [
+                json!({ "text": "Save as", "x": 30, "y": 10, "width": 44, "height": 15,
+                     "center": { "x": 52, "y": 17 } })
+            ]
+        );
+    }
+
+    #[test]
+    fn exact_words_rank_before_parts_of_words() {
+        let p = page(&[
+            &[("Unsaved", 0, 0, 50), ("Save...", 60, 0, 40)],
+            &[("SAVE", 0, 30, 30), ("as", 40, 30, 10)],
+        ]);
+        let texts: Vec<_> = find_phrase(&p, "save")
+            .iter()
+            .map(|m| m["text"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(texts, ["SAVE", "Unsaved", "Save..."]);
+        assert_eq!(find_phrase(&p, "aved sa")[0]["text"], "Unsaved Save...");
+        assert!(find_phrase(&p, "save... save").is_empty());
+        assert!(find_phrase(&p, " ").is_empty());
+    }
+
+    #[test]
+    fn spacing_differences_are_a_fallback() {
+        let p = page(&[&[("保", 0, 0, 12), ("存", 12, 0, 12), ("SaveAs", 40, 0, 40)]]);
+        assert_eq!(find_phrase(&p, "保存")[0]["width"], 24);
+        assert_eq!(find_phrase(&p, "save as")[0]["text"], "SaveAs");
+    }
+
+    #[test]
+    fn tiles_cover_everything_once() {
+        assert_eq!(tiles(100, 100, 1, 400).len(), 1);
+        for (len, max, wanted) in [
+            (11520, 10000, 1),
+            (30000, 10000, 4),
+            (101, 100, 1),
+            (1001, 100, 1),
+            (1080, 10000, 4),
+        ] {
+            let t = tiles(len, max, wanted, 80);
+            assert!(t.len() >= wanted);
+            assert_eq!((t[0].own.start, t[t.len() - 1].own.end), (0, len));
+            for pair in t.windows(2) {
+                assert_eq!(pair[0].own.end, pair[1].own.start);
+            }
+            for t in &t {
+                assert!(t.end - t.start <= max && t.end <= len);
+                assert!(t.start <= t.own.start && t.own.end <= t.end);
+                assert!(t.own.start < t.own.end);
+            }
+        }
+    }
+
+    /// Reports every 10x10 black square in the tile as a word named after its size.
+    fn square_finder(px: &[u8], w: usize, h: usize) -> Result<Lines, String> {
+        let dark = |x: usize, y: usize| px[y * w + x] < 128;
+        let mut out = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                if dark(x, y) && (x == 0 || !dark(x - 1, y)) && (y == 0 || !dark(x, y - 1)) {
+                    let right = (x..w).take_while(|&i| dark(i, y)).count();
+                    let down = (y..h).take_while(|&i| dark(x, i)).count();
+                    out.push(vec![Word {
+                        text: format!("{right}x{down}"),
+                        x: x as f32,
+                        y: y as f32,
+                        w: right as f32,
+                        h: down as f32,
+                    }]);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn check_tiling(w: usize, h: usize, text: &str) {
+        let mut bm = Bitmap {
+            rgba: vec![255; w * h * 4],
+            width: w as i32,
+            height: h as i32,
+            origin_x: -50,
+            origin_y: 7,
+        };
+        let mut spots = Vec::new();
+        for y in (3..h - 10).step_by(29) {
+            for x in (5..w - 10).step_by(37) {
+                spots.push((x as i64 - 50, y as i64 + 7));
+                for r in y..y + 10 {
+                    bm.rgba[(r * w + x) * 4..(r * w + x + 10) * 4].fill(0);
+                }
+            }
+        }
+        spots.sort_unstable();
+        for (max, threads) in [(10000, 1), (10000, 4), (500, 3), (900, 2)] {
+            let got = recognize_with(&bm, max, threads, square_finder).unwrap();
+            let mut seen: Vec<_> = got["words"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|w| {
+                    if max == 10000 {
+                        assert_eq!(w["text"], text);
+                    }
+                    (w["x"].as_i64().unwrap(), w["y"].as_i64().unwrap())
+                })
+                .collect();
+            seen.sort_unstable();
+            assert_eq!(seen, spots, "{w}x{h} max {max} threads {threads}");
+        }
+    }
+
+    #[test]
+    fn tiled_captures_report_each_word_once_and_in_place() {
+        check_tiling(2100, 1200, "10x10");
+        check_tiling(1100, 1000, "20x20");
+    }
+
+    #[test]
+    fn small_captures_are_doubled_and_mapped_back() {
+        let mut bm = Bitmap {
+            rgba: vec![255; 100 * 60 * 4],
+            width: 100,
+            height: 60,
+            origin_x: 1000,
+            origin_y: 0,
+        };
+        for r in 20..30 {
+            bm.rgba[(r * 100 + 40) * 4..(r * 100 + 50) * 4].fill(0);
+        }
+        let got = recognize_with(&bm, 10000, 4, square_finder).unwrap();
+        let word = &got["words"][0];
+        assert_eq!(word["text"], "20x20");
+        assert_eq!((&word["x"], &word["y"]), (&json!(1040), &json!(20)));
+        assert_eq!((&word["width"], &word["line"]), (&json!(10), &json!(0)));
+    }
+
+    #[test]
+    fn doubling_keeps_flat_areas_and_edges_in_place() {
+        let p = Plane {
+            px: vec![10, 10, 200, 200, 10, 10, 200, 200],
+            w: 4,
+            h: 2,
+        };
+        let d = p.doubled();
+        assert_eq!((d.w, d.h, d.px.len()), (8, 4, 32));
+        assert!(d.px[3] < 105 && d.px[4] > 105);
+        assert!(d.px[..8]
+            .windows(2)
+            .all(|w| w[0] <= w[1].saturating_add(16)));
+    }
 }

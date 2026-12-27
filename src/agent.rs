@@ -203,7 +203,7 @@ fn marks_in_view(s: &Snapshot) -> Vec<(i64, i32, i32, i32, i32)> {
 pub fn shrink(bm: &Bitmap, max_dimension: Option<u32>) -> Result<(RgbaImage, f64), String> {
     let img = desktop::bitmap_to_image(bm).ok_or("failed to wrap pixels")?;
     Ok(match max_dimension {
-        None => desktop::scale_for_model(img, desktop::MODEL_MAX_DIM, desktop::MODEL_MAX_TOKENS),
+        None => desktop::scale_for_model(img, desktop::MODEL_MAX_DIM, Some(desktop::MODEL_MAX_TOKENS)),
         Some(d) => desktop::scale_to(img, d),
     })
 }
@@ -547,11 +547,22 @@ pub fn wait_for(
     }
 }
 
-/// Read a window until two looks in a row agree. Returns the last look and whether it settled.
+/// Reads slower than this are confirmed by pixels, which are much cheaper to compare.
+const SLOW_READ: Duration = Duration::from_millis(120);
+
+/// Read a window until it holds still: two reads in a row agree or, for a slow read, the
+/// picture was the same before and after it. Returns the last look and whether it settled.
 fn settle(hwnd: HWND, look: &Look, limit: Duration) -> Result<(Snapshot, bool), String> {
     let started = Instant::now();
     let opts = look.tree_options();
+    let picture = || capture_with_popups(hwnd).ok().map(|b| pixel_hash(&b));
+    interrupt::sleep(Duration::from_millis(60))?;
+    let before = picture();
+    let reading = Instant::now();
     let mut last = tree::snapshot(Some(hwnd), &opts)?;
+    if reading.elapsed() >= SLOW_READ && before.is_some() && before == picture() {
+        return Ok((last, true));
+    }
     loop {
         interrupt::sleep(Duration::from_millis(90))?;
         let now = tree::snapshot(Some(hwnd), &opts)?;
