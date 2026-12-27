@@ -3,6 +3,7 @@ pub mod blocklist;
 pub mod capture;
 pub mod input;
 pub mod interrupt;
+pub mod mirror;
 pub mod protocol;
 pub mod system;
 pub mod tree;

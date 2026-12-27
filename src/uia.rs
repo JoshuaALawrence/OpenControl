@@ -269,6 +269,13 @@ pub struct Live {
     rect_then: Option<Rect>,
 }
 
+/// Every action goes through a `Live`, which is dropped right after it.
+impl Drop for Live {
+    fn drop(&mut self) {
+        crate::mirror::touch();
+    }
+}
+
 impl Live {
     /// Where to click: the middle of the part that is visible inside its window.
     pub fn point(&self) -> Option<(i32, i32)> {
@@ -478,7 +485,7 @@ impl Query {
     }
 }
 
-const FIND: tree::Options = tree::Options {
+pub const FIND: tree::Options = tree::Options {
     max_elements: usize::MAX,
     max_depth: 60,
     detailed: false,

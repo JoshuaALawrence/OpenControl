@@ -17,6 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::winutil;
 
 /// A captured image in RGBA8 with its physical screen origin.
+#[derive(Clone)]
 pub struct Bitmap {
     pub rgba: Vec<u8>,
     pub width: i32,
@@ -161,7 +162,7 @@ impl Drop for Canvas {
 }
 
 /// PrintWindow waits for the target to paint and never returns when it is hung.
-fn check_responsive(hwnd: HWND) -> Result<(), String> {
+pub fn check_responsive(hwnd: HWND) -> Result<(), String> {
     // The point at which Windows itself calls a window hung.
     const LIMIT_MS: u32 = 5000;
     let hung = unsafe {

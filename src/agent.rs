@@ -13,7 +13,7 @@ use crate::blocklist::{BLOCKED_MSG, allow, blocks};
 use crate::capture::{self, Bitmap, desktop};
 use crate::tree::{self, Snapshot};
 use crate::uia::{self, Query};
-use crate::{input, interrupt, winutil};
+use crate::{input, interrupt, mirror, winutil};
 
 pub const MAX_ELEMENTS: usize = 400;
 pub const MAX_DEPTH: usize = 60;
@@ -84,6 +84,10 @@ pub fn target(handle: Option<i64>) -> Result<HWND, String> {
 struct LastImage {
     hash: u64,
     view: desktop::ViewState,
+    max_dimension: Option<u32>,
+    marks: Vec<(i64, i32, i32, i32, i32)>,
+    /// Encoded, as it was sent.
+    data: (String, String),
 }
 
 thread_local! {
@@ -109,6 +113,7 @@ pub fn observe(hwnd: HWND, look: &Look) -> Result<Seen, String> {
     } else {
         None
     };
+    mirror::watch(hwnd);
     render(hwnd, look, snap, notes)
 }
 
@@ -142,19 +147,42 @@ fn render(
             desktop::set_view(v.offset_x, v.offset_y, v.scale);
             text.push_str("image: identical to the previous one of this window, not repeated\n");
         } else {
+            let marks = || boxes(snap.as_ref(), look);
+            // An unchanged picture with the same boxes needs no second encoding.
+            image = LAST_IMAGE.with(|l| {
+                let l = l.borrow();
+                let i = l.get(&id).filter(|i| {
+                    i.hash == hash
+                        && i.max_dimension == look.max_dimension
+                        && (i.view.offset_x, i.view.offset_y) == (bm.origin_x, bm.origin_y)
+                })?;
+                desktop::set_view(i.view.offset_x, i.view.offset_y, i.view.scale);
+                (i.marks == marks()).then(|| i.data.clone())
+            });
+        }
+        if known.is_none() && image.is_none() {
             let (mut img, scale) = shrink(&bm, look.max_dimension)?;
             desktop::set_view(bm.origin_x, bm.origin_y, scale);
-            if let Some(s) = snap.as_ref().filter(|_| look.marks) {
-                desktop::annotate_marks(&mut img, &marks_in_view(s));
-            }
-            image = Some(desktop::encode(&img, "jpeg", JPEG_QUALITY)?);
+            let marks = boxes(snap.as_ref(), look);
+            desktop::annotate_marks(&mut img, &marks);
+            let data = desktop::encode(&img, "jpeg", JPEG_QUALITY)?;
+            image = Some(data.clone());
             LAST_IMAGE.with(|l| {
                 let mut l = l.borrow_mut();
-                if l.len() >= 64 {
+                if l.len() >= 16 {
                     l.clear();
                 }
                 let view = desktop::view();
-                l.insert(id, LastImage { hash, view });
+                l.insert(
+                    id,
+                    LastImage {
+                        hash,
+                        view,
+                        max_dimension: look.max_dimension,
+                        marks,
+                        data,
+                    },
+                );
             });
         }
     }
@@ -186,6 +214,10 @@ fn describe(s: &Snapshot, changes_only: bool) -> String {
         )),
     }
     out
+}
+
+fn boxes(s: Option<&Snapshot>, look: &Look) -> Vec<(i64, i32, i32, i32, i32)> {
+    s.filter(|_| look.marks).map_or(Vec::new(), marks_in_view)
 }
 
 fn marks_in_view(s: &Snapshot) -> Vec<(i64, i32, i32, i32, i32)> {
@@ -552,11 +584,49 @@ pub fn wait_for(
 /// Reads slower than this are confirmed by pixels, which are much cheaper to compare.
 const SLOW_READ: Duration = Duration::from_millis(120);
 
-/// Read a window until it holds still: two reads in a row agree or, for a slow read, the
-/// picture was the same before and after it. Returns the last look and whether it settled.
+/// How long nothing may change before a window counts as still: a few screen refreshes.
+const QUIET: Duration = Duration::from_millis(50);
+/// How long to wait for a first reaction.
+const NO_REACTION: Duration = Duration::from_millis(120);
+
+/// Wait until the window holds still, by its pictures and events. `None` when neither can
+/// be had or something keeps moving.
+fn hold_still(hwnd: HWND, limit: Duration) -> Result<Option<()>, String> {
+    let started = Instant::now();
+    if crate::wgc::picture(hwnd).is_err() {
+        return Ok(None);
+    }
+    mirror::watch(hwnd);
+    // An app that answers has finished what it was doing before.
+    let _ = capture::check_responsive(hwnd);
+    let answered = Instant::now();
+    loop {
+        interrupt::check_job()?;
+        let Some(changed) = mirror::last_change(hwnd) else {
+            return Ok(None);
+        };
+        let reacted = changed >= started;
+        let since = changed.max(answered);
+        if since.elapsed() >= if reacted { QUIET } else { NO_REACTION } {
+            mirror::settled();
+            return Ok(Some(()));
+        }
+        if started.elapsed() >= limit.min(Duration::from_millis(500)) {
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(3));
+    }
+}
+
+/// Read a window once it holds still. Where that cannot be told from its pictures, two
+/// reads in a row have to agree or, for a slow read, the picture before and after it.
+/// Returns the last look and whether it settled.
 fn settle(hwnd: HWND, look: &Look, limit: Duration) -> Result<(Snapshot, bool), String> {
     let started = Instant::now();
     let opts = look.tree_options();
+    if hold_still(hwnd, limit)?.is_some() {
+        return Ok((tree::snapshot(Some(hwnd), &opts)?, true));
+    }
     let picture = || capture_with_popups(hwnd).ok().map(|b| pixel_hash(&b));
     interrupt::sleep(Duration::from_millis(60))?;
     let before = picture();
@@ -816,6 +886,8 @@ pub fn act(handle: Option<i64>, steps: &[Step], look: Option<&Look>) -> Result<S
     interrupt::check_job()?;
     for h in open_windows().into_iter().filter(|h| !before.contains(h)) {
         text.push_str(&format!("new window: {}\n", window_line(h)));
+        // Most likely what the agent looks at next.
+        mirror::watch(h);
     }
     match snap {
         Ok((s, settled)) => {

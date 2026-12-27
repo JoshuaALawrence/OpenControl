@@ -1,7 +1,7 @@
 use opencontrol::{
     agent::{self, Aim, Condition, Do, Look, Step},
-    blocklist, capture, desktop, input, installed, interrupt, ocr, redact, sys, uia, vision,
-    winutil,
+    blocklist, capture, desktop, input, installed, interrupt, mirror, ocr, redact, sys, uia,
+    vision, winutil,
     worker::{self, Worker},
 };
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -1391,11 +1391,12 @@ Optionally target a monitor, an absolute region, the whole virtual desktop, a co
         let wins = self
             .worker
             .run(move || {
-                winutil::enum_top_level()
+                let open: Vec<_> = winutil::enum_top_level()
                     .into_iter()
                     .filter(|&h| bl.is_empty() || !bl.is_blocked(&winutil::window_info(h)))
-                    .map(winutil::to_window)
-                    .collect::<Vec<_>>()
+                    .collect();
+                mirror::listed(&open);
+                open.into_iter().map(winutil::to_window).collect::<Vec<_>>()
             })
             .await
             .map_err(mcp_err)?;
@@ -1512,7 +1513,9 @@ Optionally target a monitor, an absolute region, the whole virtual desktop, a co
         let handle = p.window_handle;
         let ok = self
             .guard_hwnd(handle, move || {
-                winutil::activate(winutil::hwnd_from_id(handle))
+                let hwnd = winutil::hwnd_from_id(handle);
+                mirror::watch(hwnd);
+                winutil::activate(hwnd)
             })
             .await?;
         text_ok(format!("focus_window ok={ok}"))
@@ -2339,6 +2342,7 @@ impl ServerHandler for Cu {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
+        capture::wgc::warm_up();
         if self.get_tool(&request.name).is_none() {
             return Err(McpError::invalid_params("tool not found", None));
         }

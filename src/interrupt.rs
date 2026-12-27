@@ -27,6 +27,7 @@ fn now_ms() -> i64 {
 /// The raw-input listener ignores this.
 pub fn mark_input() {
     LAST_INPUT_MS.store(now_ms(), Ordering::Relaxed);
+    crate::mirror::touch();
 }
 
 pub fn is_interrupted() -> bool {

@@ -8,6 +8,7 @@
 //! one filtered call instead.
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::HWND;
@@ -17,7 +18,7 @@ use windows::Win32::UI::Accessibility::*;
 use windows::core::BSTR;
 
 use crate::uia::{UIA_TIMEOUT, automation, control_type_name, not_null, register};
-use crate::winutil;
+use crate::{mirror, winutil};
 
 pub type Rect = (i32, i32, i32, i32);
 
@@ -155,7 +156,7 @@ impl Node {
     }
 
     /// Types whose children repeat the element itself.
-    fn is_leaf(&self) -> bool {
+    pub fn is_leaf(&self) -> bool {
         matches!(
             self.ct,
             TEXT | EDIT | IMAGE | SEPARATOR | SCROLLBAR | THUMB | SLIDER | PROGRESSBAR
@@ -348,6 +349,8 @@ impl Walk<'_> {
                 self.cut = Some("element limit reached");
             } else if Instant::now() >= self.deadline {
                 self.cut = Some("the app answers slowly, partial result");
+            } else if crate::mirror::give_way() {
+                self.cut = Some("another read came first");
             } else if crate::interrupt::is_interrupted() {
                 self.cut = Some("stopped by the user");
             }
@@ -524,8 +527,10 @@ pub struct Snapshot {
     pub document_text: Option<String>,
 }
 
+/// Browser windows that had time to build their page tree.
+static WARMED: LazyLock<Mutex<HashSet<i64>>> = LazyLock::new(Default::default);
+
 thread_local! {
-    static WARMED: RefCell<HashSet<i64>> = RefCell::new(HashSet::new());
     static LAST: RefCell<HashMap<i64, Vec<Shown>>> = RefCell::new(HashMap::new());
 }
 
@@ -548,10 +553,32 @@ pub fn read(
             );
         }
     }
-    let one = request(&auto, Fetch::Element)?;
+    let plain = !opts.detailed && !opts.include_offscreen;
+    let Some(h) = hwnd.filter(|_| plain) else {
+        return read_live(&auto, hwnd, opts);
+    };
+    if let Some(nodes) = mirror::current(h) {
+        return Ok((nodes.to_vec(), None));
+    }
+    mirror::watch(h);
+    let start = mirror::Start::quick(h);
+    let (nodes, cut) = read_live(&auto, hwnd, opts)?;
+    if let Some(s) = start.filter(|_| cut.is_none()) {
+        s.keep(h, &nodes);
+    }
+    Ok((nodes, cut))
+}
+
+fn read_live(
+    auto: &IUIAutomation,
+    hwnd: Option<HWND>,
+    opts: &Options,
+) -> Result<(Vec<Node>, Option<&'static str>), String> {
+    let _reading = mirror::CallerReads::begin();
+    let one = request(auto, Fetch::Element)?;
     let mut walk = Walk {
         walker: unsafe { auto.ControlViewWalker() }.map_err(|e| format!("tree walker: {e}"))?,
-        auto: &auto,
+        auto,
         one: one.clone(),
         bulk: None,
         opts,
@@ -590,7 +617,7 @@ pub fn read(
         }
     })?;
     if opts.include_offscreen {
-        let whole = request(&auto, Fetch::WholeSubtree)?;
+        let whole = request(auto, Fetch::WholeSubtree)?;
         let tree = unsafe { root.BuildUpdatedCache(&whole) }
             .map_err(|e| format!("reading the whole tree failed: {e}"))?;
         walk.cached(&tree, 0);
@@ -601,7 +628,7 @@ pub fn read(
         walk.native(&root, 0, None);
         // Some providers report everything as off-screen; better too much than nothing.
         if walk.nodes.len() <= popups + 1 && walk.cut.is_none() {
-            let whole = request(&auto, Fetch::WholeSubtree)?;
+            let whole = request(auto, Fetch::WholeSubtree)?;
             if let Ok(tree) = unsafe { root.BuildUpdatedCache(&whole) } {
                 walk.nodes.truncate(popups);
                 walk.cached(&tree, 0);
@@ -631,17 +658,13 @@ pub fn is_browser(class: &str) -> bool {
 /// per window, for a page that has a document but no content yet.
 fn warm_up(walk: &mut Walk, hwnd: HWND, root: &IUIAutomationElement, popups: usize) {
     let id = winutil::id_from_hwnd(hwnd);
-    let first_look = WARMED.with(|w| {
-        let mut w = w.borrow_mut();
-        if w.len() > 512 {
-            w.clear();
-        }
-        w.insert(id)
-    });
+    let warmed = || WARMED.lock().unwrap_or_else(|e| e.into_inner());
+    if warmed().contains(&id) {
+        return;
+    }
     let started = Instant::now();
     let mut last = 0;
-    while first_look
-        && started.elapsed() < Duration::from_millis(2500)
+    while started.elapsed() < Duration::from_millis(2500)
         && walk.cut.is_none()
         && (!has_page_content(&walk.nodes) || walk.nodes.len() != last)
     {
@@ -649,6 +672,14 @@ fn warm_up(walk: &mut Walk, hwnd: HWND, root: &IUIAutomationElement, popups: usi
         std::thread::sleep(Duration::from_millis(120));
         walk.nodes.truncate(popups);
         walk.web(root, 0);
+        walk.stop();
+    }
+    if walk.cut.is_none() {
+        let mut w = warmed();
+        if w.len() > 512 {
+            w.clear();
+        }
+        w.insert(id);
     }
 }
 
