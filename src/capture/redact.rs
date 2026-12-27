@@ -561,9 +561,10 @@ mod tests {
             )
             .expect("test window")
         };
+        // Below the blocked window: above it, it would count as one of its menus.
+        let other = open("", WS_EX_TOOLWINDOW, 180, None);
         let tool = open("OC Redact Secret", WS_EX_TOOLWINDOW, 20, None);
         let popup = open("", WINDOW_EX_STYLE(0), 100, Some(tool));
-        let other = open("", WS_EX_TOOLWINDOW, 180, None);
         // An overlay that lets the picture through must not count as cover.
         let overlay = open("OC Overlay", WS_EX_TRANSPARENT | WS_EX_LAYERED, 20, None);
         let bl = Blocklist::from_json_str(r#"{ "rules": [{ "title": "OC Redact Secret" }] }"#)
